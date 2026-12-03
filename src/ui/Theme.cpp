@@ -332,6 +332,40 @@ void paintIcon(QPainter *p, const QString &name, const QColor &colour, int size)
         head.lineTo(4, 15);
         head.closeSubpath();
         p->drawPath(head);
+    } else if (name == QLatin1String("undo")) {
+        // A hooked arrow turning back on itself.
+        QPainterPath arc;
+        arc.moveTo(5, 9.5);
+        arc.lineTo(14.5, 9.5);
+        arc.cubicTo(18.5, 9.5, 20.5, 12, 20.5, 14.75);
+        arc.cubicTo(20.5, 17.5, 18.5, 20, 14.5, 20);
+        arc.lineTo(9, 20);
+        p->drawPath(arc);
+        QPainterPath head;
+        head.moveTo(9, 5.5);
+        head.lineTo(5, 9.5);
+        head.lineTo(9, 13.5);
+        p->drawPath(head);
+    } else if (name == QLatin1String("merge")) {
+        p->setBrush(colour);
+        p->drawEllipse(QPointF(7, 5.5), 2.6, 2.6);
+        p->drawEllipse(QPointF(7, 18.5), 2.6, 2.6);
+        p->drawEllipse(QPointF(17.5, 18.5), 2.6, 2.6);
+        p->setBrush(Qt::NoBrush);
+        p->drawLine(QPointF(7, 8.1), QPointF(7, 15.9));
+        QPainterPath in;
+        in.moveTo(7.4, 8.2);
+        in.cubicTo(8.5, 13, 17.5, 11, 17.5, 15.9);
+        p->drawPath(in);
+    } else if (name == QLatin1String("history")) {
+        p->drawArc(QRectF(4, 4, 16, 16), 200 * 16, -310 * 16);
+        QPainterPath head;
+        head.moveTo(3.2, 6.8);
+        head.lineTo(4.6, 9.6);
+        head.lineTo(7.6, 8.6);
+        p->drawPath(head);
+        p->drawLine(QPointF(12, 7.5), QPointF(12, 12));
+        p->drawLine(QPointF(12, 12), QPointF(15, 14));
     } else if (name == QLatin1String("theme")) {
         p->drawEllipse(QPointF(12, 12), 7.5, 7.5);
         QPainterPath half;

@@ -36,6 +36,8 @@ add_library(nixos-manager-core STATIC
     src/core/SystemOps.h
     src/core/GitRepo.cpp
     src/core/GitRepo.h
+    src/core/RebuildProgress.cpp
+    src/core/RebuildProgress.h
 )
 set_target_properties(nixos-manager-core PROPERTIES AUTOMOC ON POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nixos-manager-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

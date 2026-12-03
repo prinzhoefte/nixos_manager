@@ -295,6 +295,10 @@ void EditorPage::showTreeMenu(const QPoint &pos)
     if (QFileInfo(path).isFile()) {
         QAction *open = menu.addAction(Theme::icon(QStringLiteral("editor")), tr("Open"));
         connect(open, &QAction::triggered, this, [this, path] { openFile(path); });
+        QAction *history
+            = menu.addAction(Theme::icon(QStringLiteral("history")), tr("Git history"));
+        connect(history, &QAction::triggered, this,
+            [this, path] { emit fileHistoryRequested(path); });
     }
     QAction *remove = menu.addAction(Theme::icon(QStringLiteral("trash")),
         selection.size() == 1 ? tr("Delete…") : tr("Delete %1 items…").arg(selection.size()));

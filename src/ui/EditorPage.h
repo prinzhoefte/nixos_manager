@@ -43,6 +43,8 @@ signals:
     /// Rewritten buffers should be written to disk now.
     void saveRequested();
     void statusMessage(const QString &text);
+    /// "Git history…" from the file tree's context menu.
+    void fileHistoryRequested(const QString &absPath);
 
 private:
     void buildUi();

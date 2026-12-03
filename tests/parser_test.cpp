@@ -3,10 +3,13 @@
 #include "core/ConfigProject.h"
 #include "core/NixFile.h"
 #include "core/NixLexer.h"
+#include "core/GitRepo.h"
+#include "core/RebuildProgress.h"
 #include "core/SystemOps.h"
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QTemporaryDir>
 #include <QTextStream>
 
@@ -749,6 +752,203 @@ static void testRemovePathAsRootGuard()
     }
 }
 
+
+// ── Rebuild progress ─────────────────────────────────────────────────────────
+
+static void testRebuildProgress()
+{
+    RebuildProgress p;
+    CHECK_EQ(p.percent(), -1);
+    CHECK(!p.feed(QStringLiteral("building the system configuration...\n")));
+    CHECK_EQ(int(p.phase()), int(RebuildProgress::Evaluating));
+
+    // Split mid-line on purpose: output arrives in arbitrary chunks.
+    CHECK(p.feed(QStringLiteral("these 2 derivations will be built:\n  /nix/store/aaa.drv\n"
+                                "this path will be fetched (1.0 MiB download):\n  /nix/st")));
+    CHECK_EQ(int(p.phase()), int(RebuildProgress::Building));
+    CHECK_EQ(p.percent(), 0);
+    p.feed(QStringLiteral("ore/x\ncopying path '/nix/store/0123456789abcdfghijklmnpqrsvwxyz-glibc-2.40'"
+                          " from 'https://cache.nixos.org'...\n"));
+    CHECK_EQ(p.percent(), 0);
+    CHECK(p.description().contains(QStringLiteral("glibc-2.40")));
+    p.feed(QStringLiteral(
+        "building '/nix/store/0123456789abcdfghijklmnpqrsvwxyz-etc.drv'...\n"));
+    CHECK_EQ(p.percent(), 30);
+    p.feed(QStringLiteral(
+        "building '/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-pc.drv'...\n"));
+    CHECK_EQ(p.percent(), 60);
+    CHECK(p.description().startsWith(QStringLiteral("Downloading 1 of 1, building 2 of 2")));
+    CHECK(p.description().endsWith(QStringLiteral("nixos-system-pc")));
+
+    p.feed(QStringLiteral("\x1B[1mactivating the configuration...\x1B[0m\r\n"));
+    CHECK_EQ(int(p.phase()), int(RebuildProgress::Activating));
+    p.feed(QStringLiteral("Done. The new configuration is /nix/store/x\n"));
+    CHECK_EQ(p.percent(), 100);
+
+    p.reset();
+    CHECK_EQ(p.percent(), -1);
+    // A dry run only says what *would* happen; that is not a plan to track.
+    p.feed(QStringLiteral("these 3 derivations would be built:\n"));
+    CHECK_EQ(int(p.phase()), int(RebuildProgress::Evaluating));
+}
+
+// ── Git ──────────────────────────────────────────────────────────────────────
+
+static QString git(const QString &dir, const QStringList &args, int *exitCode = nullptr)
+{
+    return CommandRunner::captureOutput(QStringLiteral("git"), args, dir, 20000, exitCode);
+}
+
+static bool runSteps(const QVector<CommandRunner::Step> &steps)
+{
+    for (const auto &step : steps) {
+        int code = 0;
+        const QString out = CommandRunner::captureOutput(step.program, step.args, step.workDir,
+            20000, &code);
+        if (code != 0) {
+            QTextStream(stderr) << "step failed: " << step.args.join(QLatin1Char(' ')) << "\n"
+                                << out;
+            return false;
+        }
+    }
+    return true;
+}
+
+static void writeFile(const QString &path, const QString &text)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    f.write(text.toUtf8());
+}
+
+static QString readFile(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    return QString::fromUtf8(f.readAll());
+}
+
+static void commitAll(const QString &dir, const QString &message)
+{
+    git(dir, { QStringLiteral("add"), QStringLiteral("--all") });
+    git(dir, { QStringLiteral("commit"), QStringLiteral("--quiet"), QStringLiteral("-m"), message });
+}
+
+static void testGit()
+{
+    if (!GitRepo::available())
+        return;
+
+    QTemporaryDir tmp;
+    const QString dir = tmp.path();
+    git(dir, { QStringLiteral("init"), QStringLiteral("--quiet"),
+                 QStringLiteral("--initial-branch=main") });
+    git(dir, { QStringLiteral("config"), QStringLiteral("user.name"), QStringLiteral("Test") });
+    git(dir, { QStringLiteral("config"), QStringLiteral("user.email"), QStringLiteral("t@e.st") });
+    git(dir, { QStringLiteral("config"), QStringLiteral("commit.gpgsign"), QStringLiteral("false") });
+
+    const QString host = dir + QStringLiteral("/host.nix");
+    writeFile(host, QStringLiteral("{ a = 1; }\n"));
+    writeFile(dir + QStringLiteral("/old name.nix"), QStringLiteral("{ x = 1; y = 2; z = 3; }\n"));
+    commitAll(dir, QStringLiteral("First"));
+
+    writeFile(host, QStringLiteral("{ a = 2; }\n"));
+    git(dir, { QStringLiteral("mv"), QStringLiteral("old name.nix"), QStringLiteral("new name.nix") });
+    commitAll(dir, QStringLiteral("Second\n\nWith a body\nover two lines"));
+
+    // Log: newest first, body kept intact, file history filtered.
+    auto commits = GitRepo::log(dir, 10);
+    CHECK_EQ(commits.size(), qsizetype(2));
+    CHECK_EQ(commits.at(0).subject, QStringLiteral("Second"));
+    CHECK_EQ(commits.at(0).body, QStringLiteral("With a body\nover two lines"));
+    CHECK_EQ(commits.at(0).parentCount, 1);
+    CHECK_EQ(commits.at(1).parentCount, 0);
+    CHECK(commits.at(0).refs.contains(QStringLiteral("main")));
+    CHECK_EQ(GitRepo::log(dir, 10, QStringLiteral("new name.nix")).size(), qsizetype(2));
+
+    // What a commit touched, renames included.
+    const auto files = GitRepo::commitFiles(dir, commits.at(0).hash);
+    CHECK_EQ(files.size(), qsizetype(2));
+    bool sawRename = false;
+    for (const auto &f : files) {
+        if (f.status == QLatin1Char('R')) {
+            sawRename = true;
+            CHECK_EQ(f.oldPath, QStringLiteral("old name.nix"));
+            CHECK_EQ(f.path, QStringLiteral("new name.nix"));
+        }
+    }
+    CHECK(sawRename);
+    CHECK_EQ(GitRepo::commitFiles(dir, commits.at(1).hash).size(), qsizetype(2));
+    CHECK(GitRepo::commitDiff(dir, commits.at(0).hash, QStringLiteral("host.nix"))
+              .contains(QStringLiteral("+{ a = 2; }")));
+    CHECK(GitRepo::compareDiff(dir, commits.at(1).hash, QStringLiteral("host.nix"))
+              .contains(QStringLiteral("-{ a = 1; }")));
+    CHECK(!GitRepo::isPushed(dir, commits.at(0).hash));
+
+    // Restore a file to an old version, as an uncommitted change.
+    CHECK(runSteps({ GitRepo::restoreFile(dir, commits.at(1).hash, QStringLiteral("host.nix")) }));
+    CHECK_EQ(readFile(host), QStringLiteral("{ a = 1; }\n"));
+    git(dir, { QStringLiteral("checkout"), QStringLiteral("--"), QStringLiteral("host.nix") });
+
+    // Revert, then undo that revert commit again.
+    CHECK(runSteps({ GitRepo::revert(dir, commits.at(0)) }));
+    CHECK_EQ(readFile(host), QStringLiteral("{ a = 1; }\n"));
+    CHECK_EQ(GitRepo::log(dir, 10).size(), qsizetype(3));
+    CHECK(runSteps({ GitRepo::undoLastCommit(dir) }));
+    CHECK_EQ(GitRepo::log(dir, 10).size(), qsizetype(2));
+    CHECK(GitRepo::status(dir).stagedCount() > 0);   // the undone change stays staged
+    git(dir, { QStringLiteral("reset"), QStringLiteral("--hard"), QStringLiteral("--quiet") });
+
+    // Branches.
+    CHECK(runSteps({ GitRepo::createBranch(dir, QStringLiteral("laptop"), QString(), true) }));
+    auto branches = GitRepo::branches(dir);
+    CHECK_EQ(branches.size(), qsizetype(2));
+    for (const auto &b : branches)
+        CHECK_EQ(b.current, b.name == QStringLiteral("laptop"));
+    writeFile(host, QStringLiteral("{ a = 3; }\n"));
+    commitAll(dir, QStringLiteral("Laptop change"));
+    CHECK(runSteps({ GitRepo::switchBranch(dir, QStringLiteral("main"), false) }));
+    writeFile(host, QStringLiteral("{ a = 4; }\n"));
+    commitAll(dir, QStringLiteral("Main change"));
+
+    // A merge that conflicts, resolved by keeping our side.
+    CHECK(!runSteps({ GitRepo::merge(dir, QStringLiteral("laptop")) }));
+    GitStatus st = GitRepo::status(dir);
+    CHECK_EQ(st.operation, QStringLiteral("merge"));
+    CHECK_EQ(st.conflictCount(), 1);
+    CHECK(st.changes.size() >= 1 && st.changes.at(0).conflicted);
+    CHECK(!st.changes.at(0).isStaged());
+    CHECK(runSteps(GitRepo::resolveConflict(dir, st, st.changes.at(0),
+        GitRepo::ConflictSide::Mine)));
+    CHECK_EQ(readFile(host), QStringLiteral("{ a = 4; }\n"));
+    CHECK_EQ(GitRepo::status(dir).conflictCount(), 0);
+    CHECK(runSteps({ GitRepo::continueOperation(dir, QStringLiteral("merge")) }));
+    st = GitRepo::status(dir);
+    CHECK(st.operation.isEmpty());
+    CHECK(GitRepo::log(dir, 1).at(0).isMerge());
+
+    // Another conflict, this time aborted.
+    CHECK(runSteps({ GitRepo::switchBranch(dir, QStringLiteral("laptop"), false) }));
+    writeFile(host, QStringLiteral("{ a = 5; }\n"));
+    commitAll(dir, QStringLiteral("Laptop again"));
+    CHECK(runSteps({ GitRepo::switchBranch(dir, QStringLiteral("main"), false) }));
+    CHECK(!runSteps({ GitRepo::merge(dir, QStringLiteral("laptop")) }));
+    st = GitRepo::status(dir);
+    CHECK(runSteps(GitRepo::resolveConflict(dir, st, st.changes.at(0),
+        GitRepo::ConflictSide::Theirs)));
+    CHECK_EQ(readFile(host), QStringLiteral("{ a = 5; }\n"));
+    CHECK(runSteps({ GitRepo::abortOperation(dir, QStringLiteral("merge")) }));
+    CHECK(GitRepo::status(dir).operation.isEmpty());
+    CHECK_EQ(readFile(host), QStringLiteral("{ a = 4; }\n"));
+
+    // Deleting a merged branch is fine; an unmerged one needs force.
+    CHECK(!runSteps({ GitRepo::deleteBranch(dir, QStringLiteral("laptop"), false) }));
+    CHECK(runSteps({ GitRepo::deleteBranch(dir, QStringLiteral("laptop"), true) }));
+    CHECK_EQ(GitRepo::branches(dir).size(), qsizetype(1));
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -767,6 +967,8 @@ int main(int argc, char **argv)
     testDeleteKeepsCommentedImports();
     testDeleteDirectoryAndRefusals();
     testRemovePathAsRootGuard();
+    testRebuildProgress();
+    testGit();
 
     QTextStream(stdout) << (g_failures == 0 ? "PASS" : "FAIL") << ": " << (g_checks - g_failures)
                         << "/" << g_checks << " checks passed\n";

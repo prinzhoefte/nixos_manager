@@ -55,19 +55,39 @@ QString unquotePath(const QString &raw)
 
 bool GitFileChange::isStaged() const
 {
-    return !untracked && indexStatus != QLatin1Char('.') && indexStatus != QLatin1Char(' ');
+    return !untracked && !conflicted && indexStatus != QLatin1Char('.')
+        && indexStatus != QLatin1Char(' ');
 }
 
 bool GitFileChange::isUnstaged() const
 {
-    return untracked
+    return untracked || conflicted
         || (worktreeStatus != QLatin1Char('.') && worktreeStatus != QLatin1Char(' '));
+}
+
+bool GitFileChange::deletedByUs() const
+{
+    return conflicted && indexStatus == QLatin1Char('D');
+}
+
+bool GitFileChange::deletedByThem() const
+{
+    return conflicted && worktreeStatus == QLatin1Char('D');
 }
 
 QString GitFileChange::describe() const
 {
-    if (conflicted)
-        return QObject::tr("conflicted");
+    if (conflicted) {
+        if (indexStatus == QLatin1Char('D') && worktreeStatus == QLatin1Char('D'))
+            return QObject::tr("conflict: deleted on both sides");
+        if (deletedByUs())
+            return QObject::tr("conflict: deleted here");
+        if (deletedByThem())
+            return QObject::tr("conflict: deleted there");
+        if (indexStatus == QLatin1Char('A') && worktreeStatus == QLatin1Char('A'))
+            return QObject::tr("conflict: added on both sides");
+        return QObject::tr("conflict");
+    }
     if (untracked)
         return QObject::tr("untracked");
 
@@ -106,6 +126,15 @@ int GitStatus::stagedCount() const
     int n = 0;
     for (const GitFileChange &c : changes)
         if (c.isStaged())
+            ++n;
+    return n;
+}
+
+int GitStatus::conflictCount() const
+{
+    int n = 0;
+    for (const GitFileChange &c : changes)
+        if (c.conflicted)
             ++n;
     return n;
 }
@@ -229,8 +258,12 @@ GitStatus status(const QString &dir)
             const auto parts = line.split(QLatin1Char(' '));
             if (parts.size() < 11)
                 continue;
+            // u XY sub m1 m2 m3 mW h1 h2 h3 path
             GitFileChange c;
             c.conflicted = true;
+            const QString xy = parts.at(1);
+            c.indexStatus = xy.at(0);
+            c.worktreeStatus = xy.size() > 1 ? xy.at(1) : QLatin1Char('U');
             c.path = unquotePath(parts.mid(10).join(QLatin1Char(' ')));
             out.changes.push_back(c);
         } else if (line.startsWith(QLatin1String("? "))) {
@@ -243,6 +276,19 @@ GitStatus status(const QString &dir)
 
     std::sort(out.changes.begin(), out.changes.end(),
         [](const GitFileChange &a, const GitFileChange &b) { return a.path < b.path; });
+
+    // A paused merge, revert, … leaves its marker in the git directory.
+    const QString gitDir = QDir(dir).absoluteFilePath(
+        runGit(dir, { QStringLiteral("rev-parse"), QStringLiteral("--git-dir") }).trimmed());
+    const QDir g(gitDir);
+    if (g.exists(QStringLiteral("rebase-merge")) || g.exists(QStringLiteral("rebase-apply")))
+        out.operation = QStringLiteral("rebase");
+    else if (g.exists(QStringLiteral("MERGE_HEAD")))
+        out.operation = QStringLiteral("merge");
+    else if (g.exists(QStringLiteral("REVERT_HEAD")))
+        out.operation = QStringLiteral("revert");
+    else if (g.exists(QStringLiteral("CHERRY_PICK_HEAD")))
+        out.operation = QStringLiteral("cherry-pick");
     return out;
 }
 
@@ -277,36 +323,172 @@ QString diff(const QString &dir, const QString &path, bool staged)
     return out;
 }
 
-QVector<GitCommit> log(const QString &dir, int limit)
+QVector<GitCommit> log(const QString &dir, int limit, const QString &path)
 {
     QVector<GitCommit> out;
     if (!available())
         return out;
 
-    // Unit separator between fields, record separator between commits.
+    // Unit separator between fields, record separator between commits; the
+    // body can span lines, so newlines cannot delimit anything.
+    QStringList args { QStringLiteral("--no-pager"), QStringLiteral("log"),
+        QStringLiteral("--max-count=%1").arg(limit),
+        QStringLiteral("--date=format:%Y-%m-%d %H:%M"),
+        QStringLiteral("--pretty=format:%H%x1f%h%x1f%an%x1f%ad%x1f%P%x1f%D%x1f%s%x1f%b%x1e") };
+    if (!path.isEmpty())
+        args << QStringLiteral("--follow") << QStringLiteral("--") << path;
+
     int exitCode = 0;
-    const QString raw = runGit(dir,
-        { QStringLiteral("--no-pager"), QStringLiteral("log"),
-            QStringLiteral("--max-count=%1").arg(limit),
-            QStringLiteral("--date=format:%Y-%m-%d %H:%M"),
-            QStringLiteral("--pretty=format:%H%x1f%h%x1f%an%x1f%ad%x1f%s") },
-        &exitCode, 30000);
+    const QString raw = runGit(dir, args, &exitCode, 30000);
     if (exitCode != 0)
         return out;
 
-    const auto lines = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-    for (const QString &line : lines) {
-        const auto fields = line.split(QChar(0x1F));
-        if (fields.size() < 5)
+    const auto records = raw.split(QChar(0x1E), Qt::SkipEmptyParts);
+    for (QString record : records) {
+        if (record.startsWith(QLatin1Char('\n')))
+            record.remove(0, 1);
+        const auto fields = record.split(QChar(0x1F));
+        if (fields.size() < 8)
             continue;
         GitCommit c;
         c.hash = fields.at(0);
         c.shortHash = fields.at(1);
         c.author = fields.at(2);
         c.date = fields.at(3);
-        c.subject = fields.at(4);
+        c.parentCount = int(fields.at(4).split(QLatin1Char(' '), Qt::SkipEmptyParts).size());
+        c.refs = fields.at(5);
+        c.subject = fields.at(6);
+        c.body = fields.at(7).trimmed();
         out.push_back(c);
     }
+    return out;
+}
+
+QVector<GitCommitFile> commitFiles(const QString &dir, const QString &hash)
+{
+    QVector<GitCommitFile> out;
+    if (!available() || hash.isEmpty())
+        return out;
+
+    // -z keeps unusual paths intact: "M\0path\0" or "R100\0old\0new\0".
+    int exitCode = 0;
+    const QString raw = runGit(dir,
+        { QStringLiteral("--no-pager"), QStringLiteral("show"), QStringLiteral("--format="),
+            QStringLiteral("--name-status"), QStringLiteral("-z"), QStringLiteral("-M"),
+            QStringLiteral("--diff-merges=first-parent"), hash },
+        &exitCode, 30000);
+    if (exitCode != 0)
+        return out;
+
+    QStringList parts = raw.split(QChar(0), Qt::KeepEmptyParts);
+    for (int i = 0; i < parts.size(); ++i) {
+        const QString code = parts.at(i).trimmed();
+        if (code.isEmpty())
+            continue;
+        GitCommitFile f;
+        f.status = code.at(0);
+        const bool twoPaths = f.status == QLatin1Char('R') || f.status == QLatin1Char('C');
+        if (twoPaths) {
+            if (i + 2 >= parts.size())
+                break;
+            f.oldPath = parts.at(++i);
+            f.path = parts.at(++i);
+        } else {
+            if (i + 1 >= parts.size())
+                break;
+            f.path = parts.at(++i);
+        }
+        out.push_back(f);
+    }
+    return out;
+}
+
+QString commitDiff(const QString &dir, const QString &hash, const QString &path)
+{
+    if (!available() || hash.isEmpty())
+        return QString();
+    QStringList args { QStringLiteral("--no-pager"), QStringLiteral("show"),
+        QStringLiteral("--format="), QStringLiteral("--no-color"), QStringLiteral("-M"),
+        QStringLiteral("--diff-merges=first-parent"), hash };
+    if (!path.isEmpty())
+        args << QStringLiteral("--") << path;
+    return runGit(dir, args, nullptr, 30000);
+}
+
+QString compareDiff(const QString &dir, const QString &hash, const QString &path,
+    const QString &to)
+{
+    if (!available() || hash.isEmpty())
+        return QString();
+    QStringList args { QStringLiteral("--no-pager"), QStringLiteral("diff"),
+        QStringLiteral("--no-color"), QStringLiteral("-M"), hash, to };
+    if (!path.isEmpty())
+        args << QStringLiteral("--") << path;
+    return runGit(dir, args, nullptr, 30000);
+}
+
+bool isPushed(const QString &dir, const QString &hash)
+{
+    if (!available() || hash.isEmpty())
+        return false;
+    int exitCode = 0;
+    const QString raw = runGit(dir,
+        { QStringLiteral("branch"), QStringLiteral("--remotes"), QStringLiteral("--contains"),
+            hash },
+        &exitCode);
+    return exitCode == 0 && !raw.trimmed().isEmpty();
+}
+
+bool isMergedInto(const QString &dir, const QString &ref, const QString &into)
+{
+    int exitCode = 0;
+    runGit(dir, { QStringLiteral("merge-base"), QStringLiteral("--is-ancestor"), ref, into },
+        &exitCode);
+    return exitCode == 0;
+}
+
+bool isValidBranchName(const QString &dir, const QString &name)
+{
+    if (name.trimmed().isEmpty() || name.startsWith(QLatin1Char('-')))
+        return false;
+    int exitCode = 0;
+    runGit(dir, { QStringLiteral("check-ref-format"), QStringLiteral("--branch"), name },
+        &exitCode);
+    return exitCode == 0;
+}
+
+QVector<GitBranch> branches(const QString &dir)
+{
+    QVector<GitBranch> out;
+    if (!available())
+        return out;
+
+    int exitCode = 0;
+    const QString raw = runGit(dir,
+        { QStringLiteral("for-each-ref"),
+            QStringLiteral("--format=%(refname)%1f%(refname:short)%1f%(HEAD)%1f%(upstream:short)"
+                           "%1f%(symref)%1f%(committerdate:format:%Y-%m-%d)%1f%(subject)"),
+            QStringLiteral("refs/heads"), QStringLiteral("refs/remotes") },
+        &exitCode);
+    if (exitCode != 0)
+        return out;
+
+    const auto lines = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &line : lines) {
+        const auto f = line.split(QChar(0x1F));
+        if (f.size() < 7 || !f.at(4).isEmpty())   // skip origin/HEAD and friends
+            continue;
+        GitBranch b;
+        b.remote = f.at(0).startsWith(QLatin1String("refs/remotes/"));
+        b.name = f.at(1);
+        b.current = f.at(2) == QLatin1String("*");
+        b.upstream = f.at(3);
+        b.date = f.at(5);
+        b.subject = f.at(6);
+        out.push_back(b);
+    }
+    std::stable_sort(out.begin(), out.end(),
+        [](const GitBranch &a, const GitBranch &b) { return !a.remote && b.remote; });
     return out;
 }
 
@@ -358,8 +540,12 @@ CommandRunner::Step push(const QString &dir, const QString &branch, bool setUpst
     return gitStep(dir, QObject::tr("push"), args);
 }
 
-CommandRunner::Step pull(const QString &dir)
+CommandRunner::Step pull(const QString &dir, bool allowMerge)
 {
+    if (allowMerge) {
+        return gitStep(dir, QObject::tr("pull and merge"),
+            { QStringLiteral("pull"), QStringLiteral("--no-rebase"), QStringLiteral("--no-edit") });
+    }
     return gitStep(dir, QObject::tr("pull"),
         { QStringLiteral("pull"), QStringLiteral("--ff-only") });
 }
@@ -376,6 +562,123 @@ CommandRunner::Step discard(const QString &dir, const QStringList &paths)
     args << paths;
     return gitStep(dir, QObject::tr("discard changes in %n path(s)", nullptr, int(paths.size())),
         args);
+}
+
+// ── Branches ─────────────────────────────────────────────────────────────────
+
+CommandRunner::Step switchBranch(const QString &dir, const QString &name, bool remote)
+{
+    // For "origin/feature" git's own guessing creates a local "feature" that
+    // tracks it (or switches to it if it already exists), which is what anyone
+    // picking a remote branch wants.
+    QString target = name;
+    if (remote && name.contains(QLatin1Char('/')))
+        target = name.mid(name.indexOf(QLatin1Char('/')) + 1);
+    return gitStep(dir, QObject::tr("switch to %1").arg(target),
+        { QStringLiteral("switch"), target });
+}
+
+CommandRunner::Step createBranch(const QString &dir, const QString &name,
+    const QString &startPoint, bool switchTo)
+{
+    QStringList args;
+    if (switchTo)
+        args << QStringLiteral("switch") << QStringLiteral("--create") << name;
+    else
+        args << QStringLiteral("branch") << name;
+    if (!startPoint.isEmpty())
+        args << startPoint;
+    return gitStep(dir, QObject::tr("create branch %1").arg(name), args);
+}
+
+CommandRunner::Step deleteBranch(const QString &dir, const QString &name, bool force)
+{
+    return gitStep(dir, QObject::tr("delete branch %1").arg(name),
+        { QStringLiteral("branch"), force ? QStringLiteral("-D") : QStringLiteral("-d"), name });
+}
+
+CommandRunner::Step merge(const QString &dir, const QString &branch)
+{
+    return gitStep(dir, QObject::tr("merge %1").arg(branch),
+        { QStringLiteral("merge"), QStringLiteral("--no-edit"), branch });
+}
+
+// ── Undo ─────────────────────────────────────────────────────────────────────
+
+CommandRunner::Step revert(const QString &dir, const GitCommit &commit)
+{
+    QStringList args { QStringLiteral("revert"), QStringLiteral("--no-edit") };
+    // A merge has to say which parent it is being undone against; the first
+    // is the branch it was merged into.
+    if (commit.isMerge())
+        args << QStringLiteral("--mainline") << QStringLiteral("1");
+    args << commit.hash;
+    return gitStep(dir, QObject::tr("revert %1").arg(commit.shortHash), args);
+}
+
+CommandRunner::Step undoLastCommit(const QString &dir)
+{
+    return gitStep(dir, QObject::tr("undo the last commit"),
+        { QStringLiteral("reset"), QStringLiteral("--soft"), QStringLiteral("HEAD~1") });
+}
+
+CommandRunner::Step restoreFile(const QString &dir, const QString &hash, const QString &path)
+{
+    return gitStep(dir, QObject::tr("restore %1").arg(path),
+        { QStringLiteral("restore"), QStringLiteral("--source=") + hash,
+            QStringLiteral("--worktree"), QStringLiteral("--"), path });
+}
+
+// ── Conflicts ────────────────────────────────────────────────────────────────
+
+QVector<CommandRunner::Step> resolveConflict(const QString &dir, const GitStatus &status,
+    const GitFileChange &change, ConflictSide side)
+{
+    const bool rebase = status.operation == QLatin1String("rebase");
+    const bool wantOurs = (side == ConflictSide::Mine) != rebase;
+    const bool chosenDeleted = wantOurs ? change.deletedByUs() : change.deletedByThem();
+
+    if (chosenDeleted) {
+        return { gitStep(dir, QObject::tr("resolve %1 by deleting it").arg(change.path),
+            { QStringLiteral("rm"), QStringLiteral("--quiet"), QStringLiteral("--"),
+                change.path }) };
+    }
+    return {
+        gitStep(dir,
+            side == ConflictSide::Mine ? QObject::tr("keep my version of %1").arg(change.path)
+                                       : QObject::tr("take their version of %1").arg(change.path),
+            { QStringLiteral("checkout"), wantOurs ? QStringLiteral("--ours")
+                                                   : QStringLiteral("--theirs"),
+                QStringLiteral("--"), change.path }),
+        markResolved(dir, { change.path }),
+    };
+}
+
+CommandRunner::Step markResolved(const QString &dir, const QStringList &paths)
+{
+    QStringList args { QStringLiteral("add"), QStringLiteral("--") };
+    args << paths;
+    return gitStep(dir, QObject::tr("mark %n path(s) resolved", nullptr, int(paths.size())),
+        args);
+}
+
+CommandRunner::Step abortOperation(const QString &dir, const QString &operation)
+{
+    return gitStep(dir, QObject::tr("abort the %1").arg(operation),
+        { operation, QStringLiteral("--abort") });
+}
+
+CommandRunner::Step continueOperation(const QString &dir, const QString &operation)
+{
+    // core.editor=true accepts the message git prepared instead of opening an
+    // editor nobody can see.
+    if (operation == QLatin1String("merge")) {
+        return gitStep(dir, QObject::tr("finish the merge"),
+            { QStringLiteral("commit"), QStringLiteral("--no-edit") });
+    }
+    return gitStep(dir, QObject::tr("continue the %1").arg(operation),
+        { QStringLiteral("-c"), QStringLiteral("core.editor=true"), operation,
+            QStringLiteral("--continue") });
 }
 
 QVector<CommandRunner::Step> setIdentity(const QString &dir, const QString &name,

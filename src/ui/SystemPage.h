@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AppContext.h"
+#include "core/RebuildProgress.h"
 #include "core/SystemOps.h"
 
 #include <QWidget>
@@ -9,6 +10,7 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QProgressBar;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
@@ -37,6 +39,8 @@ signals:
     /// Asks MainWindow to flush dirty buffers before a rebuild.
     void saveRequested();
     void statusMessage(const QString &text);
+    /// While a rebuild runs: 0–100, or -1 when there is nothing to measure yet.
+    void rebuildProgress(int percent, const QString &text);
 
 private:
     QWidget *buildRebuildGroup();
@@ -50,6 +54,7 @@ private:
     void runFlakeUpdate(bool selectedOnly);
     void runCleanup();
     void setControlsEnabled(bool enabled);
+    void showRebuildProgress();
     QVector<int> selectedGenerations() const;
 
     AppContext m_ctx;
@@ -59,6 +64,10 @@ private:
     QLineEdit *m_extraArgs = nullptr;
     QCheckBox *m_saveFirst = nullptr;
     QPushButton *m_rebuildButton = nullptr;
+    QProgressBar *m_rebuildBar = nullptr;
+    QLabel *m_rebuildStatus = nullptr;
+    RebuildProgress m_progress;
+    bool m_rebuildRunning = false;
 
     QTableWidget *m_generations = nullptr;
     QPushButton *m_rollbackButton = nullptr;

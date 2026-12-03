@@ -129,7 +129,22 @@ void LogPane::onStepStarted(const QString &label, const QString &commandLine)
     Q_UNUSED(label);
     appendHtmlLine(QStringLiteral("<span style='color:%1'><b>$ %2</b></span>")
                        .arg(Theme::colors().accent.name(), commandLine.toHtmlEscaped()));
+    m_stepLabel = label;
     m_status->setText(tr("Running: %1").arg(label));
+}
+
+void LogPane::setProgress(int percent, const QString &detail)
+{
+    if (!m_runner->isRunning())
+        return;   // the final report arrives after the batch has ended
+    if (percent < 0) {
+        m_progress->setRange(0, 0);
+    } else {
+        m_progress->setRange(0, 100);
+        m_progress->setValue(percent);
+    }
+    m_status->setText(detail.isEmpty() ? tr("Running: %1").arg(m_stepLabel)
+                                       : tr("Running: %1 — %2").arg(m_stepLabel, detail));
 }
 
 void LogPane::onStepFinished(const QString &label, int exitCode)
@@ -150,6 +165,7 @@ void LogPane::onRunningChanged(bool running)
 {
     m_cancel->setEnabled(running);
     m_progress->setVisible(running);
+    m_progress->setRange(0, 0);
     if (!running)
         m_status->setText(tr("Idle"));
 }

@@ -14,6 +14,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
@@ -47,7 +48,19 @@ SystemPage::SystemPage(const AppContext &ctx, QWidget *parent)
 
     connect(m_ctx.runner, &CommandRunner::runningChanged, this,
         [this](bool running) { setControlsEnabled(!running); });
+    connect(m_ctx.runner, &CommandRunner::output, this, [this](const QString &chunk) {
+        if (m_rebuildRunning && m_progress.feed(chunk))
+            showRebuildProgress();
+    });
     connect(m_ctx.runner, &CommandRunner::batchFinished, this, [this](bool ok) {
+        if (m_rebuildRunning) {
+            m_rebuildRunning = false;
+            m_rebuildBar->setRange(0, 100);
+            m_rebuildBar->setValue(ok ? 100 : m_rebuildBar->value());
+            m_rebuildStatus->setText(ok ? tr("Rebuild finished.")
+                                        : tr("Rebuild did not finish — see the command output."));
+            emit rebuildProgress(ok ? 100 : -1, m_rebuildStatus->text());
+        }
         if (ok)
             refreshGenerations();
     });
@@ -91,10 +104,36 @@ QWidget *SystemPage::buildRebuildGroup()
     Theme::makePrimary(m_rebuildButton);
     connect(m_rebuildButton, &QPushButton::clicked, this, &SystemPage::runRebuild);
     row->addWidget(m_rebuildButton);
-    row->addStretch(1);
+
+    // Hidden until the first rebuild; afterwards it keeps showing how the
+    // last one ended.
+    m_rebuildBar = new QProgressBar(group);
+    m_rebuildBar->setRange(0, 100);
+    m_rebuildBar->setTextVisible(true);
+    m_rebuildBar->setMinimumWidth(220);
+    m_rebuildBar->setVisible(false);
+    row->addWidget(m_rebuildBar, 1);
     layout->addLayout(row);
 
+    m_rebuildStatus = new QLabel(group);
+    m_rebuildStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_rebuildStatus->setVisible(false);
+    layout->addWidget(m_rebuildStatus);
+
     return group;
+}
+
+void SystemPage::showRebuildProgress()
+{
+    const int percent = m_progress.percent();
+    if (percent < 0) {
+        m_rebuildBar->setRange(0, 0);   // busy indicator
+    } else {
+        m_rebuildBar->setRange(0, 100);
+        m_rebuildBar->setValue(percent);
+    }
+    m_rebuildStatus->setText(m_progress.description());
+    emit rebuildProgress(percent, m_progress.description());
 }
 
 QWidget *SystemPage::buildGenerationsGroup()
@@ -372,7 +411,14 @@ void SystemPage::runRebuild()
             return;
     }
 
-    m_ctx.runner->run(step);
+    if (!m_ctx.runner->run(step))
+        return;
+
+    m_progress.reset();
+    m_rebuildRunning = true;
+    m_rebuildBar->setVisible(true);
+    m_rebuildStatus->setVisible(true);
+    showRebuildProgress();
 }
 
 QVector<int> SystemPage::selectedGenerations() const

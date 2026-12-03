@@ -209,7 +209,18 @@ void MainWindow::buildUi()
         m_logDock->show();
     });
     connect(m_system, &SystemPage::saveRequested, this, [this] { saveAll(); });
+    connect(m_system, &SystemPage::rebuildProgress, m_log, &LogPane::setProgress);
     connect(m_git, &GitPage::saveRequested, this, [this] { saveAll(); });
+    // Switching branches, merging, reverting and restoring rewrite files under
+    // the open project, so every buffer is re-read rather than left stale.
+    connect(m_git, &GitPage::workingTreeChanged, this, [this] {
+        m_ctx.project->reloadAll();
+        refreshAll();
+    });
+    connect(m_editor, &EditorPage::fileHistoryRequested, this, [this](const QString &path) {
+        m_git->showFileHistory(path);
+        m_tabs->setCurrentWidget(m_git);
+    });
     connect(m_git, &GitPage::repositoryStateChanged, this, [this](const GitStatus &status) {
         m_header->setGitState(status.isRepository ? status.branch : QString(),
             int(status.changes.size()));

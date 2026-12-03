@@ -109,9 +109,30 @@ other pages edit. Anything the app does not model can still be changed by hand,
 and the structured views pick the change up immediately.
 
 **Git** — version control for the configuration itself. Shows the branch, its
-upstream and how far ahead or behind you are; lists what changed with a coloured
-diff; stages, unstages, discards and commits; and fetches, pulls or pushes. The
-history table shows recent commits.
+upstream and how far ahead or behind you are, and splits the rest over three
+tabs:
+
+- **Changes** lists what changed with a coloured diff; stages, unstages,
+  discards and commits. *Undo last commit* removes the latest commit but keeps
+  its changes staged (with the message put back), and is only offered before
+  the commit is pushed.
+- **History** lists the commits. Clicking one shows the files it touched and,
+  for each, how it differs from the tip of your current branch — or, with the
+  toggle, what that commit itself changed. *Revert* adds a commit that undoes
+  the selected one, which is safe on pushed history. *File history* narrows the
+  list to the commits that touched one file (also reachable from the Changes
+  list and the Editor's file tree), and *Restore this version* writes that
+  file back as it was, as an ordinary uncommitted change to review.
+- **Branches** switches, creates, merges and deletes branches. Picking a remote
+  branch creates a local one that tracks it.
+
+Pull fast-forwards when it can; when your branch and the remote have both moved
+on it offers to merge them. A merge, revert or pull that stops on conflicts
+shows a banner with *Finish* and *Abort*, and each conflicted file can be
+resolved with *Keep mine*, *Take theirs*, or by editing it and choosing *Mark
+resolved* (which warns if conflict markers are still in the file). Whenever git
+rewrites files — switching, merging, reverting, restoring — the open project is
+re-read so no page shows stale text.
 
 If the tree is not a repository yet, the tab offers to create one — on branch
 `main`, with a `.gitignore` covering `result`, `result-*` and the usual editor
@@ -123,7 +144,9 @@ Every git command runs through the same log pane as everything else, so you can
 always see exactly what was executed.
 
 **System** — `nixos-rebuild switch/boot/test/dry-activate/dry-build/build` with
-live streaming output and a cancel button; the system generation list with
+live streaming output, a progress bar (how many of the planned downloads and
+builds have started, then activation; also shown in the command-output pane)
+and a cancel button; the system generation list with
 rollback and deletion; flake inputs with their locked revisions and per-input
 updates; and a cleanup panel that does what `nix-env --delete-generations old &&
 nix-collect-garbage -d` does, with a dry-run mode and an optional store
@@ -329,7 +352,8 @@ The interesting part is `src/core`, which has no UI dependency:
 | `PackageSearch.{h,cpp}` | Queries the search.nixos.org Elasticsearch index — packages and NixOS options — with an on-disk cache. Probes the index schema generation and remembers what answered, so an upstream bump does not break the app. |
 | `CommandRunner.{h,cpp}` | Sequences external commands, merges their output, handles privilege escalation and cancellation. |
 | `SystemOps.{h,cpp}` | Builds the argument lists for rebuilds, flake updates and cleanup. Reads system generations straight out of `/nix/var/nix/profiles`, so it needs no `nix` on PATH and no particular locale; `nix-env` is only a fallback. |
-| `GitRepo.{h,cpp}` | Parses `git status --porcelain=v2`, diffs and log; builds the steps for staging, committing, syncing and initialising. Read-only queries are synchronous, everything that writes goes through CommandRunner. |
+| `GitRepo.{h,cpp}` | Parses `git status --porcelain=v2` (including paused merges, reverts and rebases), diffs, log, per-commit file lists and branches; builds the steps for staging, committing, syncing, branching, reverting and resolving conflicts. Read-only queries are synchronous, everything that writes goes through CommandRunner. |
+| `RebuildProgress.{h,cpp}` | Estimates rebuild progress from nixos-rebuild's output: the "these N derivations will be built / paths will be fetched" plan, counted against the `building '…'` and `copying path '…'` lines that follow, then activation. |
 
 And on the UI side, `src/ui/Theme.{h,cpp}` holds the whole visual system: the
 two palettes, the generated stylesheet, a `QProxyStyle` that paints check marks

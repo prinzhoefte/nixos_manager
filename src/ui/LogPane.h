@@ -25,6 +25,9 @@ public:
     void appendNote(const QString &text);
     void appendError(const QString &text);
     void clear();
+    /// Turns the busy indicator into a real bar for commands that report
+    /// progress; -1 goes back to busy. Resets when the next batch starts.
+    void setProgress(int percent, const QString &detail);
 
 private:
     void onOutput(const QString &chunk);
@@ -40,6 +43,7 @@ private:
     QLabel *m_status = nullptr;
     QProgressBar *m_progress = nullptr;
     QPushButton *m_cancel = nullptr;
+    QString m_stepLabel;
 };
 
 } // namespace nixm
