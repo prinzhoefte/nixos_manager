@@ -6,6 +6,12 @@
 #include <QRegularExpression>
 #include <QSysInfo>
 
+#include <QHash>
+
+#include <cerrno>
+#include <csignal>
+#include <pwd.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -277,10 +283,37 @@ QHash<int, ProcSample> readProcesses()
         if (!isPid)
             continue;
         ProcSample s;
-        if (parsePidStat(readFile(QStringLiteral("/proc/%1/stat").arg(pid)), &s, pageSize))
-            out.insert(pid, s);
+        if (!parsePidStat(readFile(QStringLiteral("/proc/%1/stat").arg(pid)), &s, pageSize))
+            continue;
+        struct stat st;
+        if (::stat(QByteArray("/proc/") + entry.toLatin1(), &st) == 0)
+            s.uid = st.st_uid;
+        out.insert(pid, s);
     }
     return out;
+}
+
+QString userName(uint uid)
+{
+    static QHash<uint, QString> cache;
+    auto it = cache.find(uid);
+    if (it == cache.end()) {
+        const passwd *pw = ::getpwuid(uid);
+        it = cache.insert(uid, pw ? QString::fromLocal8Bit(pw->pw_name) : QString::number(uid));
+    }
+    return *it;
+}
+
+QString readCmdline(int pid)
+{
+    QByteArray raw = readFile(QStringLiteral("/proc/%1/cmdline").arg(pid));
+    raw.replace('\0', ' ');
+    return QString::fromLocal8Bit(raw).trimmed();
+}
+
+int sendSignal(int pid, int signal)
+{
+    return ::kill(pid, signal) == 0 ? 0 : errno;
 }
 
 // ── Services ─────────────────────────────────────────────────────────────────

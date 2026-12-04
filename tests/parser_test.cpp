@@ -11,10 +11,14 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTextStream>
 
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
+#include <unistd.h>
 
 using namespace nixm;
 
@@ -991,6 +995,24 @@ static void testSystemMonitorParsers()
     CHECK_EQ(int(p.ticks), 42);
     CHECK_EQ(int(p.rssBytes), 250 * 4096);
     CHECK(!parsePidStat("garbage", &p, 4096));
+
+    // Ending a process: our own child, then one that is already gone.
+    {
+        QProcess child;
+        child.start(QStringLiteral("sleep"), { QStringLiteral("30") });
+        if (child.waitForStarted(5000)) {
+            const int pid = int(child.processId());
+            const auto procs = readProcesses();
+            CHECK(procs.contains(pid));
+            CHECK_EQ(qint64(procs.value(pid).uid), qint64(::getuid()));
+            CHECK_EQ(userName(::getuid()).isEmpty(), false);
+            CHECK(readCmdline(pid).endsWith(QStringLiteral("sleep 30")));
+            CHECK_EQ(sendSignal(pid, SIGTERM), 0);
+            CHECK(child.waitForFinished(5000));
+            CHECK_EQ(int(child.exitStatus()), int(QProcess::CrashExit));
+            CHECK_EQ(sendSignal(pid, SIGTERM), ESRCH);
+        }
+    }
 
     const auto units = parseSystemctlUnits(QStringLiteral(
         "accounts-daemon.service loaded active running Accounts Service\n"

@@ -3,7 +3,9 @@
 #include "Theme.h"
 #include "core/CommandRunner.h"
 
-#include <QComboBox>
+#include <QClipboard>
+#include <QCoreApplication>
+#include <QGuiApplication>
 #include <QDateTime>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -11,6 +13,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
@@ -19,6 +22,8 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSet>
+#include <QShortcut>
+#include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QTableWidget>
@@ -27,6 +32,9 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cerrno>
+#include <csignal>
+#include <cstring>
 
 namespace nixm {
 
@@ -383,42 +391,80 @@ MonitoringPage::MonitoringPage(const AppContext &ctx, QWidget *parent)
     sensorsLayout->addWidget(m_sensors);
     sensorsLayout->addStretch(1);
     middle->addWidget(sensorsBox, 2);
-    layout->addLayout(middle);
 
-    // ── Drives and processes ─────────────────────────────────────────────────
-    auto *lower = new QHBoxLayout;
-    lower->setSpacing(10);
     auto *drivesBox = new QGroupBox(tr("Drives"), content);
     auto *drivesLayout = new QVBoxLayout(drivesBox);
     m_drives = new MeterList(1, drivesBox);
     drivesLayout->addWidget(m_drives);
     drivesLayout->addStretch(1);
-    lower->addWidget(drivesBox, 1);
+    layout->addLayout(middle);
+    layout->addWidget(drivesBox);
 
-    auto *procBox = new QGroupBox(tr("Busiest processes"), content);
+    // ── Processes ────────────────────────────────────────────────────────────
+    auto *procBox = new QGroupBox(tr("Processes"), content);
     auto *procLayout = new QVBoxLayout(procBox);
-    auto *sortRow = new QHBoxLayout;
-    sortRow->addWidget(new QLabel(tr("Sort by:"), procBox));
-    m_processSort = new QComboBox(procBox);
-    m_processSort->addItems({ tr("CPU"), tr("Memory") });
-    connect(m_processSort, &QComboBox::currentIndexChanged, this, [this] { updateProcesses(0); });
-    sortRow->addWidget(m_processSort);
-    sortRow->addStretch(1);
-    procLayout->addLayout(sortRow);
-    m_processes = new QTableWidget(0, 4, procBox);
-    m_processes->setHorizontalHeaderLabels({ tr("PID"), tr("Process"), tr("CPU"), tr("Memory") });
+    auto *procBar = new QHBoxLayout;
+    m_processFilter = new QLineEdit(procBox);
+    m_processFilter->setPlaceholderText(tr("Filter by name, PID or user…"));
+    m_processFilter->setClearButtonEnabled(true);
+    connect(m_processFilter, &QLineEdit::textChanged, this, &MonitoringPage::renderProcesses);
+    procBar->addWidget(m_processFilter, 1);
+    m_processCount = mutedLabel(QString(), procBox);
+    procBar->addWidget(m_processCount);
+    procBar->addSpacing(12);
+    m_endProcess = new QPushButton(tr("End process"), procBox);
+    m_endProcess->setToolTip(tr("Ask the selected processes to quit (SIGTERM) · Delete"));
+    connect(m_endProcess, &QPushButton::clicked, this, [this] { signalSelected(SIGTERM); });
+    procBar->addWidget(m_endProcess);
+    m_killProcess = new QPushButton(tr("Kill"), procBox);
+    m_killProcess->setProperty("danger", true);
+    m_killProcess->setToolTip(
+        tr("Stop the selected processes at once (SIGKILL); unsaved work is lost · Shift+Delete"));
+    connect(m_killProcess, &QPushButton::clicked, this, [this] { signalSelected(SIGKILL); });
+    procBar->addWidget(m_killProcess);
+    procLayout->addLayout(procBar);
+
+    m_processes = new QTableWidget(0, 5, procBox);
+    m_processes->setHorizontalHeaderLabels(
+        { tr("PID"), tr("Process"), tr("User"), tr("CPU"), tr("Memory") });
     m_processes->verticalHeader()->setVisible(false);
     m_processes->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_processes->setSelectionMode(QAbstractItemView::NoSelection);
+    m_processes->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_processes->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_processes->setAlternatingRowColors(true);
-    m_processes->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    m_processes->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_processes->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    m_processes->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    m_processes->setMinimumHeight(300);
+    m_processes->setContextMenuPolicy(Qt::CustomContextMenu);
+    auto *header = m_processes->horizontalHeader();
+    header->setSectionResizeMode(QHeaderView::ResizeToContents);
+    header->setSectionResizeMode(1, QHeaderView::Stretch);
+    header->setSectionsClickable(true);
+    header->setSortIndicatorShown(true);
+    header->setSortIndicator(m_sortColumn, m_sortOrder);
+    connect(header, &QHeaderView::sectionClicked, this, [this](int column) {
+        if (column == m_sortColumn) {
+            m_sortOrder = m_sortOrder == Qt::AscendingOrder ? Qt::DescendingOrder : Qt::AscendingOrder;
+        } else {
+            m_sortColumn = column;
+            // Text reads A→Z, numbers biggest first.
+            m_sortOrder = (column == 1 || column == 2) ? Qt::AscendingOrder : Qt::DescendingOrder;
+        }
+        m_processes->horizontalHeader()->setSortIndicator(m_sortColumn, m_sortOrder);
+        renderProcesses();
+    });
+    connect(m_processes, &QTableWidget::itemSelectionChanged, this,
+        &MonitoringPage::updateProcessButtons);
+    connect(m_processes, &QWidget::customContextMenuRequested, this,
+        &MonitoringPage::showProcessMenu);
+    m_processes->setMinimumHeight(420);
     procLayout->addWidget(m_processes);
-    lower->addWidget(procBox, 1);
-    layout->addLayout(lower);
+    layout->addWidget(procBox);
+
+    auto *endKey = new QShortcut(QKeySequence::Delete, m_processes);
+    endKey->setContext(Qt::WidgetShortcut);
+    connect(endKey, &QShortcut::activated, this, [this] { signalSelected(SIGTERM); });
+    auto *killKey = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Delete), m_processes);
+    killKey->setContext(Qt::WidgetShortcut);
+    connect(killKey, &QShortcut::activated, this, [this] { signalSelected(SIGKILL); });
+    updateProcessButtons();
 
     layout->addStretch(1);
 
@@ -632,53 +678,230 @@ void MonitoringPage::updateGpus(const QVector<SystemMonitor::GpuInfo> &gpus)
 void MonitoringPage::updateProcesses(quint64 totalTicksDelta)
 {
     using namespace SystemMonitor;
-    struct Row {
-        int pid;
-        QString name;
-        double cpu;
-        qint64 rss;
-    };
+    if (totalTicksDelta == 0) {
+        if (m_lastProcs.isEmpty())
+            m_lastProcs = readProcesses();
+        return;
+    }
+    const auto procs = readProcesses();
+    const int threads = qMax(1, int(m_lastCpu.size()) - 1);
+    // Like top: 100 % is one fully busy thread.
+    const double perThread = double(totalTicksDelta) / threads;
+    m_procRows.clear();
+    m_procRows.reserve(procs.size());
+    for (auto it = procs.cbegin(); it != procs.cend(); ++it) {
+        const auto last = m_lastProcs.find(it.key());
+        const quint64 before = last == m_lastProcs.cend() ? it->ticks : last->ticks;
+        const double cpu = 100.0 * double(it->ticks - qMin(it->ticks, before)) / perThread;
+        m_procRows << ProcRow{ it.key(), it->name, userName(it->uid), cpu, it->rssBytes };
+    }
+    m_lastProcs = procs;
+    renderProcesses();
+}
 
-    // A sort change re-uses the last sample rather than taking a new one.
-    // ponytail: function-static, fine for the one Monitoring page there is.
-    static QVector<Row> rows;
-    if (totalTicksDelta > 0) {
-        const auto procs = readProcesses();
-        const int threads = qMax(1, int(m_lastCpu.size()) - 1);
-        // Like top: 100 % is one fully busy thread.
-        const double perThread = double(totalTicksDelta) / threads;
-        rows.clear();
-        for (auto it = procs.cbegin(); it != procs.cend(); ++it) {
-            const auto last = m_lastProcs.find(it.key());
-            const quint64 before = last == m_lastProcs.cend() ? it->ticks : last->ticks;
-            const double cpu = 100.0 * double(it->ticks - qMin(it->ticks, before)) / perThread;
-            rows << Row{ it.key(), it->name, cpu, it->rssBytes };
-        }
-        m_lastProcs = procs;
-    } else if (m_lastProcs.isEmpty()) {
-        m_lastProcs = readProcesses();
+void MonitoringPage::renderProcesses()
+{
+    const QString needle = m_processFilter->text().trimmed();
+    QVector<const ProcRow *> rows;
+    rows.reserve(m_procRows.size());
+    for (const ProcRow &r : std::as_const(m_procRows)) {
+        if (needle.isEmpty() || r.name.contains(needle, Qt::CaseInsensitive)
+            || r.user.contains(needle, Qt::CaseInsensitive)
+            || QString::number(r.pid).startsWith(needle))
+            rows << &r;
     }
 
-    const bool byMemory = m_processSort->currentIndex() == 1;
-    std::sort(rows.begin(), rows.end(), [byMemory](const Row &a, const Row &b) {
-        return byMemory ? a.rss > b.rss : (a.cpu != b.cpu ? a.cpu > b.cpu : a.rss > b.rss);
+    const int col = m_sortColumn;
+    const bool asc = m_sortOrder == Qt::AscendingOrder;
+    std::stable_sort(rows.begin(), rows.end(), [col, asc](const ProcRow *a, const ProcRow *b) {
+        int c = 0;
+        switch (col) {
+        case 0: c = a->pid < b->pid ? -1 : a->pid > b->pid; break;
+        case 1: c = a->name.compare(b->name, Qt::CaseInsensitive); break;
+        case 2: c = a->user.compare(b->user, Qt::CaseInsensitive); break;
+        case 3: c = a->cpu < b->cpu ? -1 : a->cpu > b->cpu; break;
+        case 4: c = a->rss < b->rss ? -1 : a->rss > b->rss; break;
+        }
+        if (c == 0)   // ties: the bigger memory user first, then PID
+            c = a->rss != b->rss ? (a->rss < b->rss ? 1 : -1) : (a->pid < b->pid ? -1 : 1);
+        else if (!asc)
+            c = -c;
+        return c < 0;
     });
 
-    const int shown = qMin<int>(12, int(rows.size()));
-    m_processes->setRowCount(shown);
-    for (int i = 0; i < shown; ++i) {
-        const Row &r = rows.at(i);
-        auto set = [&](int col, const QString &text, bool right) {
-            auto *item = new QTableWidgetItem(text);
-            if (right)
-                item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-            m_processes->setItem(i, col, item);
+    // Rows move between samples, so the selection follows PIDs, not rows.
+    const QList<int> selected = selectedPids();
+    const QSet<int> keep(selected.cbegin(), selected.cend());
+    const QTableWidgetItem *currentItem = m_processes->currentItem();
+    const int currentPid = currentItem
+        ? m_processes->item(currentItem->row(), 0)->data(Qt::UserRole).toInt()
+        : -1;
+
+    QSignalBlocker block(m_processes);
+    m_processes->setUpdatesEnabled(false);
+    m_processes->clearSelection();
+    m_processes->setRowCount(int(rows.size()));
+    QItemSelection selection;
+    int currentRow = -1;
+    for (int i = 0; i < rows.size(); ++i) {
+        const ProcRow &r = *rows.at(i);
+        auto set = [&](int column, const QString &text, bool right) {
+            QTableWidgetItem *item = m_processes->item(i, column);
+            if (!item) {
+                item = new QTableWidgetItem;
+                if (right)
+                    item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                m_processes->setItem(i, column, item);
+            }
+            item->setText(text);
         };
         set(0, QString::number(r.pid), true);
+        m_processes->item(i, 0)->setData(Qt::UserRole, r.pid);
         set(1, r.name, false);
-        set(2, QStringLiteral("%1 %").arg(r.cpu, 0, 'f', 1), true);
-        set(3, r.rss > 0 ? bytes(r.rss) : QStringLiteral("—"), true);   // kernel threads have none
+        set(2, r.user, false);
+        set(3, QStringLiteral("%1 %").arg(r.cpu, 0, 'f', 1), true);
+        set(4, r.rss > 0 ? bytes(r.rss) : QStringLiteral("—"), true);   // kernel threads have none
+        if (keep.contains(r.pid)) {
+            const QModelIndex left = m_processes->model()->index(i, 0);
+            const QModelIndex right = m_processes->model()->index(i, 4);
+            selection.select(left, right);
+        }
+        if (r.pid == currentPid)
+            currentRow = i;
     }
+    if (currentRow >= 0)
+        m_processes->selectionModel()->setCurrentIndex(
+            m_processes->model()->index(currentRow, 0), QItemSelectionModel::NoUpdate);
+    m_processes->selectionModel()->select(selection, QItemSelectionModel::Select);
+    m_processes->setUpdatesEnabled(true);
+    block.unblock();
+
+    m_processCount->setText(rows.size() == m_procRows.size()
+            ? tr("%n process(es)", nullptr, int(rows.size()))
+            : tr("%1 of %2").arg(rows.size()).arg(m_procRows.size()));
+    updateProcessButtons();
+}
+
+QList<int> MonitoringPage::selectedPids() const
+{
+    QList<int> pids;
+    const auto rows = m_processes->selectionModel()->selectedRows(0);
+    for (const QModelIndex &index : rows)
+        pids << index.data(Qt::UserRole).toInt();
+    return pids;
+}
+
+void MonitoringPage::updateProcessButtons()
+{
+    const bool any = m_processes->selectionModel()->hasSelection();
+    m_endProcess->setEnabled(any);
+    m_killProcess->setEnabled(any);
+}
+
+void MonitoringPage::signalSelected(int signal)
+{
+    using namespace SystemMonitor;
+    QList<int> pids = selectedPids();
+    if (pids.isEmpty())
+        return;
+
+    // Ending init takes the machine down, ending ourselves closes the window
+    // the answer would appear in. Neither is what a click here means.
+    const int self = int(QCoreApplication::applicationPid());
+    if (pids.removeAll(1) + pids.removeAll(self) > 0 && pids.isEmpty()) {
+        emit statusMessage(tr("PID 1 and NixOS Manager itself cannot be ended from here."));
+        return;
+    }
+
+    QHash<int, const ProcRow *> byPid;
+    for (const ProcRow &r : std::as_const(m_procRows))
+        byPid.insert(r.pid, &r);
+    QStringList names;
+    for (int pid : std::as_const(pids)) {
+        if (names.size() == 8) {
+            names << tr("… and %n more", nullptr, int(pids.size() - 8));
+            break;
+        }
+        const ProcRow *r = byPid.value(pid);
+        names << (r ? tr("%1  (PID %2, %3)").arg(r->name).arg(pid).arg(r->user)
+                    : tr("PID %1").arg(pid));
+    }
+
+    const bool kill = signal == SIGKILL;
+    QMessageBox box(QMessageBox::Question, kill ? tr("Kill") : tr("End process"),
+        kill ? tr("Kill %n process(es)?", nullptr, int(pids.size()))
+             : tr("End %n process(es)?", nullptr, int(pids.size())),
+        QMessageBox::NoButton, this);
+    QPushButton *cancel = box.addButton(QMessageBox::Cancel);
+    box.setInformativeText(
+        (kill ? tr("They stop immediately and lose anything unsaved.")
+              : tr("They are asked to quit and may save their work first. "
+                   "Use Kill for one that does not respond."))
+        + QStringLiteral("\n\n") + names.join(QLatin1Char('\n')));
+    QPushButton *go = box.addButton(kill ? tr("Kill") : tr("End process"), QMessageBox::AcceptRole);
+    if (kill)
+        go->setProperty("danger", true);
+    box.setDefaultButton(kill ? cancel : go);
+    box.exec();
+    if (box.clickedButton() != go)
+        return;
+
+    QStringList denied;
+    QStringList failed;
+    int sent = 0;
+    for (int pid : std::as_const(pids)) {
+        const int err = sendSignal(pid, signal);
+        if (err == 0 || err == ESRCH)   // already gone counts as done
+            ++sent;
+        else if (err == EPERM)
+            denied << QString::number(pid);
+        else
+            failed << QStringLiteral("%1: %2").arg(pid).arg(QString::fromLocal8Bit(strerror(err)));
+    }
+
+    if (!failed.isEmpty())
+        QMessageBox::warning(this, box.windowTitle(),
+            tr("Could not signal:\n%1").arg(failed.join(QLatin1Char('\n'))));
+
+    if (!denied.isEmpty()) {
+        CommandRunner::Step step;
+        step.label = kill ? tr("Kill processes") : tr("End processes");
+        step.program = QStringLiteral("kill");
+        step.args << (kill ? QStringLiteral("-KILL") : QStringLiteral("-TERM")) << denied;
+        step.privilege = CommandRunner::AsRoot;
+        const auto answer = QMessageBox::question(this, box.windowTitle(),
+            tr("%n process(es) belong to another user. Run this as root?\n\n%1", nullptr,
+                int(denied.size()))
+                .arg(m_ctx.runner->commandLine(step)));
+        if (answer == QMessageBox::Yes && !m_ctx.runner->run(step))
+            emit statusMessage(tr("Another command is still running."));
+    }
+
+    if (sent > 0)
+        emit statusMessage(kill ? tr("Killed %n process(es).", nullptr, sent)
+                                : tr("Asked %n process(es) to quit.", nullptr, sent));
+    // Show the result soon rather than at the next tick.
+    QTimer::singleShot(400, this, &MonitoringPage::sampleFast);
+}
+
+void MonitoringPage::showProcessMenu(const QPoint &pos)
+{
+    if (!m_processes->itemAt(pos))
+        return;
+    const QList<int> pids = selectedPids();
+    QMenu menu(this);
+    menu.addAction(m_endProcess->text(), this, [this] { signalSelected(SIGTERM); });
+    menu.addAction(m_killProcess->text(), this, [this] { signalSelected(SIGKILL); });
+    menu.addSeparator();
+    if (pids.size() == 1) {
+        const int pid = pids.first();
+        menu.addAction(tr("Copy PID"), this,
+            [pid] { QGuiApplication::clipboard()->setText(QString::number(pid)); });
+        menu.addAction(tr("Copy command line"), this, [pid] {
+            QGuiApplication::clipboard()->setText(SystemMonitor::readCmdline(pid));
+        });
+    }
+    menu.exec(m_processes->viewport()->mapToGlobal(pos));
 }
 
 void MonitoringPage::sampleSlow()

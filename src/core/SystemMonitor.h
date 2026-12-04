@@ -81,10 +81,18 @@ struct ProcSample {
     QString name;
     quint64 ticks = 0;        ///< utime + stime
     qint64 rssBytes = 0;
+    uint uid = 0;             ///< owner, from the /proc/<pid> directory
 };
 /// One /proc/<pid>/stat line. False when it cannot be read.
 bool parsePidStat(const QByteArray &text, ProcSample *out, qint64 pageSize);
 QHash<int, ProcSample> readProcesses();
+/// Login name for a uid, or the number when it has none. Cached.
+QString userName(uint uid);
+/// The full command line of a process, or an empty string (kernel threads,
+/// processes that already exited).
+QString readCmdline(int pid);
+/// kill(2): 0 on success, otherwise errno (EPERM, ESRCH, …).
+int sendSignal(int pid, int signal);
 
 // ── Services ─────────────────────────────────────────────────────────────────
 struct ServiceUnit {

@@ -7,9 +7,10 @@
 #include <QWidget>
 
 
-class QComboBox;
 class QGridLayout;
 class QLabel;
+class QLineEdit;
+class QPushButton;
 class QTableWidget;
 class QTimer;
 
@@ -19,8 +20,9 @@ class MeterList;
 class Sparkline;
 
 /// Live view of this machine: CPU, memory, GPUs, network, temperatures,
-/// drives, the busiest processes and a count of running and failed services.
-/// Sampling only runs while the tab is visible.
+/// drives, a count of running and failed services, and a task-manager style
+/// process list that can end or kill processes. Sampling only runs while the
+/// tab is visible.
 class MonitoringPage : public QWidget
 {
     Q_OBJECT
@@ -56,6 +58,14 @@ private:
     void sampleSlow();
     void updateGpus(const QVector<SystemMonitor::GpuInfo> &gpus);
     void updateProcesses(quint64 totalTicksDelta);
+    /// Filters, sorts and shows m_procRows, keeping the selection by PID.
+    void renderProcesses();
+    QList<int> selectedPids() const;
+    void updateProcessButtons();
+    /// Sends `signal` to the selected processes after asking; offers to retry
+    /// as root for the ones that belong to someone else.
+    void signalSelected(int signal);
+    void showProcessMenu(const QPoint &pos);
     void updateDrives();
     void updateServices(const QString &systemctlOutput);
 
@@ -78,7 +88,21 @@ private:
     MeterList *m_sensors = nullptr;
     MeterList *m_drives = nullptr;
     QTableWidget *m_processes = nullptr;
-    QComboBox *m_processSort = nullptr;
+    QLineEdit *m_processFilter = nullptr;
+    QLabel *m_processCount = nullptr;
+    QPushButton *m_endProcess = nullptr;
+    QPushButton *m_killProcess = nullptr;
+
+    struct ProcRow {
+        int pid;
+        QString name;
+        QString user;
+        double cpu;
+        qint64 rss;
+    };
+    QVector<ProcRow> m_procRows;
+    int m_sortColumn = 3;                          // CPU
+    Qt::SortOrder m_sortOrder = Qt::DescendingOrder;
 
 
     QVector<SystemMonitor::CpuTimes> m_lastCpu;
