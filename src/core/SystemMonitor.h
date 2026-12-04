@@ -94,6 +94,23 @@ QString readCmdline(int pid);
 /// kill(2): 0 on success, otherwise errno (EPERM, ESRCH, …).
 int sendSignal(int pid, int signal);
 
+/// Bytes moved by one TCP socket since it was opened.
+struct SocketBytes {
+    quint64 rx = 0;
+    quint64 tx = 0;
+};
+/// Every non-loopback TCP socket, by inode, from the kernel's sock_diag
+/// interface (what `ss -ti` reads). Linux keeps no per-process network
+/// counters, so per-process traffic is summed from these. UDP sockets carry
+/// no byte counts and are not included.
+QHash<quint64, SocketBytes> readTcpSockets();
+/// The socket inode in a /proc/<pid>/fd link target ("socket:[12345]"), or 0.
+quint64 parseSocketLink(const QByteArray &target);
+/// Socket inodes held by each process whose fd directory is readable — your
+/// own processes, or all of them when running as root. A process that is
+/// listed with no sockets uses no network; one that is missing is unknown.
+QHash<int, QVector<quint64>> readProcessSockets(const QList<int> &pids);
+
 // ── Services ─────────────────────────────────────────────────────────────────
 struct ServiceUnit {
     QString unit;
@@ -158,6 +175,8 @@ struct Snapshot {
     QVector<Sensor> sensors;
     QHash<int, ProcSample> processes;
     QHash<int, QString> users;              ///< pid → login name
+    QHash<quint64, SocketBytes> sockets;    ///< TCP socket inode → bytes
+    QHash<int, QVector<quint64>> processSockets;   ///< see readProcessSockets
 };
 Snapshot takeSnapshot();
 

@@ -12,7 +12,16 @@
 
 #include <cerrno>
 #include <csignal>
+#include <cstring>
+#include <dirent.h>
+#include <linux/inet_diag.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <linux/sock_diag.h>
+#include <linux/tcp.h>
+#include <netinet/in.h>
 #include <pwd.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -322,6 +331,110 @@ int sendSignal(int pid, int signal)
     return ::kill(pid, signal) == 0 ? 0 : errno;
 }
 
+namespace {
+
+bool isLoopback(int family, const __be32 addr[4])
+{
+    const auto *b = reinterpret_cast<const unsigned char *>(addr);
+    if (family == AF_INET)
+        return b[0] == 127;
+    // ::1, or an IPv4-mapped ::ffff:127.x.y.z
+    static const unsigned char mapped[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
+    static const unsigned char zero[15] = {};
+    return (memcmp(b, zero, 15) == 0 && b[15] == 1)
+        || (memcmp(b, mapped, 12) == 0 && b[12] == 127);
+}
+
+void dumpTcp(int fd, int family, QHash<quint64, SocketBytes> *out)
+{
+    struct {
+        nlmsghdr nlh;
+        inet_diag_req_v2 req;
+    } request = {};
+    request.nlh.nlmsg_len = sizeof(request);
+    request.nlh.nlmsg_type = SOCK_DIAG_BY_FAMILY;
+    request.nlh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    request.req.sdiag_family = family;
+    request.req.sdiag_protocol = IPPROTO_TCP;
+    request.req.idiag_ext = 1 << (INET_DIAG_INFO - 1);
+    // Listening sockets move no data. TCP_LISTEN is state 10; <linux/tcp.h>
+    // does not export the state numbers.
+    constexpr int kTcpListen = 10;
+    request.req.idiag_states = 0xfff & ~(1 << kTcpListen);
+    if (::send(fd, &request, sizeof(request), 0) < 0)
+        return;
+
+    alignas(nlmsghdr) char buffer[32768];
+    for (;;) {
+        const ssize_t len = ::recv(fd, buffer, sizeof(buffer), 0);
+        if (len <= 0)
+            return;
+        int left = int(len);
+        for (auto *h = reinterpret_cast<nlmsghdr *>(buffer); NLMSG_OK(h, left);
+             h = NLMSG_NEXT(h, left)) {
+            if (h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR)
+                return;
+            const auto *msg = static_cast<const inet_diag_msg *>(NLMSG_DATA(h));
+            if (msg->idiag_inode == 0 || isLoopback(msg->idiag_family, msg->id.idiag_dst))
+                continue;
+            int attrLen = int(h->nlmsg_len - NLMSG_LENGTH(sizeof(*msg)));
+            for (auto *a = reinterpret_cast<rtattr *>(const_cast<inet_diag_msg *>(msg) + 1);
+                 RTA_OK(a, attrLen); a = RTA_NEXT(a, attrLen)) {
+                if (a->rta_type != INET_DIAG_INFO)
+                    continue;
+                // Older kernels send a shorter struct; missing fields stay 0.
+                tcp_info info = {};
+                memcpy(&info, RTA_DATA(a), qMin<size_t>(RTA_PAYLOAD(a), sizeof(info)));
+                out->insert(msg->idiag_inode, { info.tcpi_bytes_received, info.tcpi_bytes_acked });
+            }
+        }
+    }
+}
+
+} // namespace
+
+QHash<quint64, SocketBytes> readTcpSockets()
+{
+    QHash<quint64, SocketBytes> out;
+    const int fd = ::socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
+    if (fd < 0)
+        return out;
+    dumpTcp(fd, AF_INET, &out);
+    dumpTcp(fd, AF_INET6, &out);
+    ::close(fd);
+    return out;
+}
+
+quint64 parseSocketLink(const QByteArray &target)
+{
+    if (!target.startsWith("socket:[") || !target.endsWith(']'))
+        return 0;
+    return target.mid(8, target.size() - 9).toULongLong();
+}
+
+QHash<int, QVector<quint64>> readProcessSockets(const QList<int> &pids)
+{
+    QHash<int, QVector<quint64>> out;
+    char target[64];
+    for (int pid : pids) {
+        const QByteArray dir = "/proc/" + QByteArray::number(pid) + "/fd";
+        DIR *d = ::opendir(dir.constData());
+        if (!d)
+            continue;   // someone else's process
+        QVector<quint64> &inodes = out[pid];
+        while (const dirent *e = ::readdir(d)) {
+            if (e->d_name[0] == '.')
+                continue;
+            const ssize_t n = ::readlinkat(::dirfd(d), e->d_name, target, sizeof(target));
+            if (n > 0)
+                if (const quint64 inode = parseSocketLink(QByteArray::fromRawData(target, int(n))))
+                    inodes << inode;
+        }
+        ::closedir(d);
+    }
+    return out;
+}
+
 // ── Services ─────────────────────────────────────────────────────────────────
 
 QStringList systemctlListArgs()
@@ -475,6 +588,8 @@ Snapshot takeSnapshot()
     s.processes = readProcesses();
     for (auto it = s.processes.cbegin(); it != s.processes.cend(); ++it)
         s.users.insert(it.key(), userName(it->uid));
+    s.sockets = readTcpSockets();
+    s.processSockets = readProcessSockets(s.processes.keys());
     return s;
 }
 

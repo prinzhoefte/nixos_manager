@@ -441,9 +441,12 @@ MonitoringPage::MonitoringPage(const AppContext &ctx, QWidget *parent)
     procBar->addWidget(m_killProcess);
     procLayout->addLayout(procBar);
 
-    m_processes = new QTableWidget(0, 5, procBox);
+    m_processes = new QTableWidget(0, 6, procBox);
     m_processes->setHorizontalHeaderLabels(
-        { tr("PID"), tr("Process"), tr("User"), tr("CPU"), tr("Memory") });
+        { tr("PID"), tr("Process"), tr("User"), tr("CPU"), tr("Memory"), tr("Network") });
+    m_processes->horizontalHeaderItem(5)->setToolTip(
+        tr("Download plus upload over TCP, excluding loopback. Shown as — for processes "
+           "of other users, whose sockets are only visible to root."));
     m_processes->verticalHeader()->setVisible(false);
     m_processes->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_processes->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -714,10 +717,37 @@ void MonitoringPage::updateProcesses(const SystemMonitor::Snapshot &snapshot,
 {
     const auto &procs = snapshot.processes;
     if (totalTicksDelta == 0) {
-        if (m_lastProcs.isEmpty())
+        if (m_lastProcs.isEmpty()) {
             m_lastProcs = procs;
+            m_lastSockets = snapshot.sockets;
+            m_lastSocketsAt = snapshot.takenAtMs;
+        }
         return;
     }
+
+    // Network: what each socket moved since the last sample. A socket new
+    // since then counts in full; one shared by a parent and its children
+    // (after fork) counts once, for the lowest PID.
+    const double seconds = qMax<qint64>(1, snapshot.takenAtMs - m_lastSocketsAt) / 1000.0;
+    QHash<int, SystemMonitor::SocketBytes> netRate;
+    QSet<quint64> counted;
+    QList<int> netPids = snapshot.processSockets.keys();
+    std::sort(netPids.begin(), netPids.end());
+    for (int pid : std::as_const(netPids)) {
+        SystemMonitor::SocketBytes &sum = netRate[pid];
+        for (quint64 inode : snapshot.processSockets.value(pid)) {
+            const auto now = snapshot.sockets.find(inode);
+            if (now == snapshot.sockets.cend() || counted.contains(inode))
+                continue;
+            counted.insert(inode);
+            const SystemMonitor::SocketBytes before = m_lastSockets.value(inode);
+            sum.rx += now->rx - qMin(now->rx, before.rx);
+            sum.tx += now->tx - qMin(now->tx, before.tx);
+        }
+    }
+    m_lastSockets = snapshot.sockets;
+    m_lastSocketsAt = snapshot.takenAtMs;
+
     const int threads = qMax(1, int(m_lastCpu.size()) - 1);
     // Like top: 100 % is one fully busy thread.
     const double perThread = double(totalTicksDelta) / threads;
@@ -727,8 +757,10 @@ void MonitoringPage::updateProcesses(const SystemMonitor::Snapshot &snapshot,
         const auto last = m_lastProcs.find(it.key());
         const quint64 before = last == m_lastProcs.cend() ? it->ticks : last->ticks;
         const double cpu = 100.0 * double(it->ticks - qMin(it->ticks, before)) / perThread;
+        const auto net = netRate.constFind(it.key());
+        const bool known = net != netRate.cend();
         m_procRows << ProcRow{ it.key(), it->name, snapshot.users.value(it.key()), cpu,
-            it->rssBytes };
+            it->rssBytes, known ? net->rx / seconds : -1, known ? net->tx / seconds : -1 };
     }
     m_lastProcs = procs;
     renderProcesses();
@@ -756,6 +788,7 @@ void MonitoringPage::renderProcesses()
         case 2: c = a->user.compare(b->user, Qt::CaseInsensitive); break;
         case 3: c = a->cpu < b->cpu ? -1 : a->cpu > b->cpu; break;
         case 4: c = a->rss < b->rss ? -1 : a->rss > b->rss; break;
+        case 5: c = a->net() < b->net() ? -1 : a->net() > b->net(); break;
         }
         if (c == 0)   // ties: the bigger memory user first, then PID
             c = a->rss != b->rss ? (a->rss < b->rss ? 1 : -1) : (a->pid < b->pid ? -1 : 1);
@@ -796,9 +829,17 @@ void MonitoringPage::renderProcesses()
         set(2, r.user, false);
         set(3, QStringLiteral("%1 %").arg(r.cpu, 0, 'f', 1), true);
         set(4, r.rss > 0 ? bytes(r.rss) : QStringLiteral("—"), true);   // kernel threads have none
+        if (r.netRx < 0) {
+            set(5, QStringLiteral("—"), true);
+            m_processes->item(i, 5)->setToolTip(QString());
+        } else {
+            set(5, bytes(qint64(r.net())) + QStringLiteral("/s"), true);
+            m_processes->item(i, 5)->setToolTip(tr("↓ %1/s · ↑ %2/s")
+                    .arg(bytes(qint64(r.netRx)), bytes(qint64(r.netTx))));
+        }
         if (keep.contains(r.pid)) {
             const QModelIndex left = m_processes->model()->index(i, 0);
-            const QModelIndex right = m_processes->model()->index(i, 4);
+            const QModelIndex right = m_processes->model()->index(i, 5);
             selection.select(left, right);
         }
         if (r.pid == currentPid)
@@ -808,7 +849,7 @@ void MonitoringPage::renderProcesses()
         m_processes->selectionModel()->setCurrentIndex(
             m_processes->model()->index(currentRow, 0), QItemSelectionModel::NoUpdate);
     m_processes->selectionModel()->select(selection, QItemSelectionModel::Select);
-    for (int column : { 0, 2, 3, 4 })
+    for (int column : { 0, 2, 3, 4, 5 })
         m_processes->resizeColumnToContents(column);
     m_processes->setUpdatesEnabled(true);
     block.unblock();

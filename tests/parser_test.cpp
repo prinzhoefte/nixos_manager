@@ -996,6 +996,10 @@ static void testSystemMonitorParsers()
     CHECK_EQ(int(p.rssBytes), 250 * 4096);
     CHECK(!parsePidStat("garbage", &p, 4096));
 
+    CHECK_EQ(int(parseSocketLink("socket:[123456]")), 123456);
+    CHECK_EQ(int(parseSocketLink("pipe:[42]")), 0);
+    CHECK_EQ(int(parseSocketLink("/dev/null")), 0);
+
     // Ending a process: our own child, then one that is already gone.
     {
         QProcess child;

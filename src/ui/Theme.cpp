@@ -847,38 +847,13 @@ QPixmap Theme::logoPixmap(int size, qreal devicePixelRatio)
 
     const QString path = logoSource();
     if (path.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
-        QSvgRenderer renderer(path);
-        if (renderer.isValid()) {
-            renderer.render(&p, QRectF(0, 0, size, size));
-            return pm;
-        }
+        QSvgRenderer(path).render(&p, QRectF(0, 0, size, size));
     } else {
-        QImage image(path);
-        if (!image.isNull()) {
+        const QImage image(path);
+        if (!image.isNull())
             p.drawImage(QRectF(0, 0, size, size),
                 image.scaled(pixels, pixels, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-            return pm;
-        }
     }
-
-    // The artwork could not be read. Rather than show an empty square, fall
-    // back to a plain brand tile so the window still has an identity.
-    const ThemeColors &c = g_colors;
-    QLinearGradient tile(0, 0, size, size);
-    tile.setColorAt(0.0, c.primary);
-    tile.setColorAt(1.0, c.ink);
-    p.setPen(Qt::NoPen);
-    p.setBrush(tile);
-    p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.23, size * 0.23);
-    QFont monogram(uiFontFamily());
-    // Weight 680 rather than Bold: Manrope's Bold is heavier than the mark
-    // wants. Size is relative so the fallback works at every icon size.
-    monogram.setPixelSize(int(size * 0.38));
-    monogram.setWeight(QFont::Weight(680));
-    monogram.setLetterSpacing(QFont::AbsoluteSpacing, size * -0.04);
-    p.setFont(monogram);
-    p.setPen(c.lightBlue);
-    p.drawText(QRectF(0, 0, size, size), Qt::AlignCenter, QStringLiteral("JR"));
     return pm;
 }
 

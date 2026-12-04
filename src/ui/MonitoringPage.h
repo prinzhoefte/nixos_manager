@@ -100,6 +100,9 @@ private:
         QString user;
         double cpu;
         qint64 rss;
+        double netRx;   ///< bytes/s; -1 when the process's sockets are not visible
+        double netTx;
+        double net() const { return netRx < 0 ? -1 : netRx + netTx; }
     };
     QVector<ProcRow> m_procRows;
     int m_sortColumn = 3;                          // CPU
@@ -110,6 +113,8 @@ private:
     SystemMonitor::NetTotals m_lastNet;
     qint64 m_lastNetAt = 0;
     QHash<int, SystemMonitor::ProcSample> m_lastProcs;
+    QHash<quint64, SystemMonitor::SocketBytes> m_lastSockets;
+    qint64 m_lastSocketsAt = 0;
     bool m_sampling = false;
     bool m_drivesBusy = false;
     bool m_nvidiaBusy = false;
