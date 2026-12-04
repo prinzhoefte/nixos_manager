@@ -89,7 +89,9 @@ written with the right prefix for that list's `with` expression. The right-hand
 pane lists every package already in the configuration, grouped by file, and can
 remove or comment out individual entries.
 
-Results are cached on disk, so repeat searches work offline.
+Results appear as you type, packages the configuration already installs are
+marked with a green dot, and results are cached on disk, so repeat searches work
+offline.
 
 **Options** — add, edit and remove NixOS options. The left half searches the
 NixOS option index — the same data as the *Options* tab on search.nixos.org —
@@ -173,6 +175,8 @@ and amber `#F4A93C` used only where something wants your attention — the
 unsaved-changes marker, a module that is present but commented out, and the
 currently active system generation. Roughly the 70 / 20 / 10 blue / neutral /
 accent split the guide asks for.
+
+`Ctrl+1` … `Ctrl+7` jump between the tabs.
 
 Both a light and a dark variant ship; the app follows your desktop on first
 start and *View ▸ Toggle light / dark theme* (`Ctrl+Shift+T`) switches, with the
@@ -393,9 +397,6 @@ live in `~/.config/nixos-manager/nixos-manager.conf`.
 - Git operations run as your user. On a root-owned tree git will refuse with
   "dubious ownership"; the Git tab detects that and offers to mark the
   directory trusted, but committing still needs write access.
-- There is no merge-conflict resolution. `Pull` is `--ff-only` on purpose, so it
-  refuses rather than leaving you in a conflicted state the app cannot help
-  with.
 
 ## Licence
 

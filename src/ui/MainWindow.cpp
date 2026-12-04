@@ -120,6 +120,16 @@ void MainWindow::buildUi()
     m_tabs->addTab(m_system, Theme::icon(QStringLiteral("system")), tr("&System"));
     m_tabs->setIconSize(QSize(16, 16));
 
+    // Ctrl+1 … Ctrl+7 jump straight to a page; the tooltip says so.
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        const QKeySequence keys(QStringLiteral("Ctrl+%1").arg(i + 1));
+        auto *jump = new QAction(this);
+        jump->setShortcut(keys);
+        connect(jump, &QAction::triggered, this, [this, i] { m_tabs->setCurrentIndex(i); });
+        addAction(jump);
+        m_tabs->setTabToolTip(i, keys.toString(QKeySequence::NativeText));
+    }
+
     m_header = new BrandHeader(this);
     connect(m_header, &BrandHeader::openRequested, this, &MainWindow::chooseProject);
     connect(m_header, &BrandHeader::saveRequested, this, [this] { saveAll(); });

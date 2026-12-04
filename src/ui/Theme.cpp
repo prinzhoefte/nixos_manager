@@ -94,6 +94,10 @@ public:
             return 0;
         case SH_Menu_Scrollable:
             return 1;
+        case SH_UnderlineShortcut:
+            // Alt+letter still works; the underlines just stop cluttering
+            // every tab and menu title.
+            return 0;
         default:
             break;
         }
@@ -561,21 +565,20 @@ QGroupBox {
     background: %SURFACE%;
     border: 1px solid %LINE%;
     border-radius: 10px;
-    margin-top: 15px;
-    padding: 16px 14px 13px 14px;
+    margin-top: 0px;
+    padding: 36px 16px 14px 16px;
     font-weight: 700;
 }
+/* The heading sits inside the card rather than on its border. Qt ignores
+   font rules on ::title, so its size comes from the box's own font. */
 QGroupBox::title {
-    subcontrol-origin: margin;
+    subcontrol-origin: border;
     subcontrol-position: top left;
-    left: 13px;
-    top: 2px;
-    padding: 1px 7px;
-    color: %ACCENT%;
-    background: %SURFACE%;
-    font-size: 10px;
-    font-weight: 800;
-    text-transform: uppercase;
+    left: 16px;
+    top: 13px;
+    padding: 0px;
+    color: %BRAND%;
+    background: transparent;
 }
 
 /* ── Buttons ──────────────────────────────────────────────────────────── */

@@ -22,6 +22,7 @@
 #include <QTableWidget>
 #include <QTextBrowser>
 #include <QTreeWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <functional>
@@ -38,6 +39,10 @@ bool isHiddenFromOptionList(const QString &path)
     static const QStringList prefixes = { QStringLiteral("nixosConfigurations."),
         QStringLiteral("inputs."), QStringLiteral("outputs."), QStringLiteral("description"),
         QStringLiteral("specialArgs") };
+    // A module's own `config = lib.mkIf …;` wrapper: its contents are listed
+    // individually, the wrapper itself is not an option.
+    if (path == QLatin1String("config"))
+        return true;
     for (const QString &prefix : prefixes) {
         if (path == prefix || path.startsWith(prefix))
             return true;
@@ -102,6 +107,17 @@ void OptionsPage::buildUi()
     m_query->setPlaceholderText(tr("Search NixOS options — services.openssh, hostName, …"));
     m_query->setClearButtonEnabled(true);
     connect(m_query, &QLineEdit::returnPressed, this, &OptionsPage::runSearch);
+
+    // Search as you type, once the query is long enough to mean something.
+    // Enter and the button still search straight away.
+    auto *debounce = new QTimer(this);
+    debounce->setSingleShot(true);
+    debounce->setInterval(450);
+    connect(m_query, &QLineEdit::textEdited, debounce, qOverload<>(&QTimer::start));
+    connect(debounce, &QTimer::timeout, this, [this] {
+        if (m_query->text().trimmed().size() >= 2)
+            runSearch();
+    });
     queryRow->addWidget(m_query, 1);
 
     m_searchButton = new QPushButton(tr("Search"), searchSide);

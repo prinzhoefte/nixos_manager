@@ -6,6 +6,25 @@
 #include <QIcon>
 #include <QNetworkProxyFactory>
 #include <QSettings>
+#include <QTranslator>
+
+namespace {
+
+/// The app ships no translations, so Qt would print "%n host(s)" as
+/// "2 host(s)". This resolves the "(s)" for English, for every tr() call.
+class EnglishPlurals : public QTranslator
+{
+public:
+    QString translate(const char *, const char *source, const char *, int n) const override
+    {
+        QString text = QString::fromUtf8(source);
+        if (n < 0 || !text.contains(QLatin1String("(s)")))
+            return {};
+        return text.replace(QLatin1String("(s)"), n == 1 ? QString() : QStringLiteral("s"));
+    }
+};
+
+} // namespace
 
 int main(int argc, char **argv)
 {
@@ -15,6 +34,9 @@ int main(int argc, char **argv)
     QCoreApplication::setApplicationName(QStringLiteral("nixos-manager"));
     QCoreApplication::setApplicationVersion(QStringLiteral(NIXOS_MANAGER_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("org.nixos.manager"));
+
+    EnglishPlurals plurals;
+    QCoreApplication::installTranslator(&plurals);
 
     // Honour http_proxy / https_proxy and the desktop's proxy settings, so
     // package search works on networks that require one.

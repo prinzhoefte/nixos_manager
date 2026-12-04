@@ -828,7 +828,7 @@ void GitPage::updateOperationBanner()
     const QString noun = operationNoun(op);
     QString text;
     if (conflicts > 0) {
-        text = tr("<b>The %1 stopped on conflicts.</b> %n file(s) still need a decision — "
+        text = tr("<b>The %1 stopped on conflicts.</b> %n file(s) left to decide — "
                   "pick them in the list below, choose a side or edit them by hand, then "
                   "mark them resolved.",
             nullptr, conflicts)

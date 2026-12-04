@@ -186,7 +186,7 @@ void ModulesPage::refresh()
         item->setText(1, uses > 0 ? QString::number(uses) : QStringLiteral("–"));
         if (uses == 0)
             item->setForeground(0, Theme::colors().textMuted);
-        if (m.absPath == previous)
+        if (m.absPath == previous || (!toSelect && previous.isEmpty()))
             toSelect = item;
     }
 
@@ -316,7 +316,8 @@ void ModulesPage::onSelectionChanged()
 
     if (path.isEmpty()) {
         m_title->clear();
-        m_details->clear();
+        m_details->setHtml(tr("<p><i>Select a module to see which hosts use it, the packages "
+                              "it installs and the options it sets or declares.</i></p>"));
         return;
     }
 

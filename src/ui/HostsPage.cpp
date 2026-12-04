@@ -118,11 +118,13 @@ void HostsPage::buildUi()
     m_hostName = new QLineEdit(identity);
     m_hostName->setPlaceholderText(QStringLiteral("networking.hostName"));
     connect(m_hostName, &QLineEdit::editingFinished, this, &HostsPage::commitIdentity);
+    m_hostName->setMaximumWidth(360);
     form->addRow(tr("Host name:"), m_hostName);
 
     m_stateVersion = new QLineEdit(identity);
     m_stateVersion->setPlaceholderText(QStringLiteral("system.stateVersion"));
     connect(m_stateVersion, &QLineEdit::editingFinished, this, &HostsPage::commitIdentity);
+    m_stateVersion->setMaximumWidth(360);
     form->addRow(tr("State version:"), m_stateVersion);
 
     auto *entryRow = new QHBoxLayout;

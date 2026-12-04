@@ -85,25 +85,54 @@ QWidget *SystemPage::buildRebuildGroup()
     m_extraArgs = new QLineEdit(group);
     m_extraArgs->setPlaceholderText(QStringLiteral("--show-trace  --option substituters …"));
     form->addRow(tr("Extra arguments:"), m_extraArgs);
+    m_hostBox->setMaximumWidth(480);
+    m_actionBox->setMaximumWidth(480);
+    m_extraArgs->setMaximumWidth(480);
     layout->addLayout(form);
 
     m_saveFirst = new QCheckBox(tr("Save modified files before rebuilding"), group);
     m_saveFirst->setChecked(true);
     layout->addWidget(m_saveFirst);
 
+    // Explains the action that is picked, rather than all six at once.
     auto *hint = new QLabel(group);
     hint->setWordWrap(true);
     hint->setEnabled(false);
-    hint->setText(tr("switch activates now and on boot · boot activates on next boot · test "
-                     "activates now without touching the bootloader · dry-build only evaluates."));
     layout->addWidget(hint);
+    auto describe = [this, hint] {
+        switch (SystemOps::RebuildAction(m_actionBox->currentData().toInt())) {
+        case SystemOps::RebuildAction::Switch:
+            hint->setText(tr("Builds the system, activates it now and makes it the boot default."));
+            break;
+        case SystemOps::RebuildAction::Boot:
+            hint->setText(tr("Builds the system and makes it the boot default; it takes effect "
+                             "after the next reboot."));
+            break;
+        case SystemOps::RebuildAction::Test:
+            hint->setText(tr("Builds and activates the system now without touching the "
+                             "bootloader, so a reboot returns to the previous generation."));
+            break;
+        case SystemOps::RebuildAction::DryBuild:
+            hint->setText(tr("Only evaluates and shows what would be built or downloaded."));
+            break;
+        case SystemOps::RebuildAction::DryActivate:
+            hint->setText(tr("Builds the system and shows what activating it would change, "
+                             "without changing anything."));
+            break;
+        case SystemOps::RebuildAction::Build:
+            hint->setText(tr("Builds the system into ./result without activating it."));
+            break;
+        }
+    };
+    connect(m_actionBox, &QComboBox::currentIndexChanged, this, describe);
+    describe();
 
     auto *row = new QHBoxLayout;
     m_rebuildButton = new QPushButton(tr("Run rebuild"), group);
     m_rebuildButton->setIcon(Theme::icon(QStringLiteral("run"), Theme::colors().textOnBrand));
     Theme::makePrimary(m_rebuildButton);
     connect(m_rebuildButton, &QPushButton::clicked, this, &SystemPage::runRebuild);
-    row->addWidget(m_rebuildButton);
+    row->addWidget(m_rebuildButton, 0, Qt::AlignLeft);
 
     // Hidden until the first rebuild; afterwards it keeps showing how the
     // last one ended.
