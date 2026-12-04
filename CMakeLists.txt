@@ -49,7 +49,7 @@ target_compile_definitions(nixos-manager-core PUBLIC
 
 # ── Application ───────────────────────────────────────────────────────────────
 if(NIXOS_MANAGER_BUILD_GUI)
-    find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Svg)
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Svg Concurrent)
     qt_standard_project_setup()
 
     qt_add_executable(nixos-manager
@@ -106,7 +106,7 @@ if(NIXOS_MANAGER_BUILD_GUI)
     target_compile_definitions(nixos-manager PRIVATE
         NIXOS_MANAGER_LOGO_RESOURCE=":/branding/${NIXOS_MANAGER_LOGO}")
 
-    target_link_libraries(nixos-manager PRIVATE nixos-manager-core Qt6::Widgets Qt6::Svg)
+    target_link_libraries(nixos-manager PRIVATE nixos-manager-core Qt6::Widgets Qt6::Svg Qt6::Concurrent)
 
     install(TARGETS nixos-manager RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES share/applications/org.nixos.manager.desktop

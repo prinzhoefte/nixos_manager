@@ -54,10 +54,12 @@ private:
     Tile makeTile(const QString &label, bool withTrend);
     void addTile(const Tile &tile);
 
+    /// Takes a SystemMonitor::Snapshot on a worker thread, then shows it.
     void sampleFast();
     void sampleSlow();
+    void showSnapshot(const SystemMonitor::Snapshot &snapshot);
     void updateGpus(const QVector<SystemMonitor::GpuInfo> &gpus);
-    void updateProcesses(quint64 totalTicksDelta);
+    void updateProcesses(const SystemMonitor::Snapshot &snapshot, quint64 totalTicksDelta);
     /// Filters, sorts and shows m_procRows, keeping the selection by PID.
     void renderProcesses();
     QList<int> selectedPids() const;
@@ -66,7 +68,6 @@ private:
     /// as root for the ones that belong to someone else.
     void signalSelected(int signal);
     void showProcessMenu(const QPoint &pos);
-    void updateDrives();
     void updateServices(const QString &systemctlOutput);
 
     AppContext m_ctx;
@@ -109,6 +110,8 @@ private:
     SystemMonitor::NetTotals m_lastNet;
     qint64 m_lastNetAt = 0;
     QHash<int, SystemMonitor::ProcSample> m_lastProcs;
+    bool m_sampling = false;
+    bool m_drivesBusy = false;
     bool m_nvidiaBusy = false;
     bool m_servicesBusy = false;
     QString m_nvidiaSmi;

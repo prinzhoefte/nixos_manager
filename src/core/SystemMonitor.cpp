@@ -1,8 +1,10 @@
 #include "SystemMonitor.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMutex>
 #include <QRegularExpression>
 #include <QSysInfo>
 
@@ -295,6 +297,10 @@ QHash<int, ProcSample> readProcesses()
 
 QString userName(uint uid)
 {
+    // Called from the sampling worker; getpwuid and the cache are not
+    // thread-safe on their own.
+    static QMutex mutex;
+    const QMutexLocker lock(&mutex);
     static QHash<uint, QString> cache;
     auto it = cache.find(uid);
     if (it == cache.end()) {
@@ -453,6 +459,23 @@ MachineInfo readMachineInfo()
         m.load15 = load.at(2).toDouble();
     }
     return m;
+}
+
+Snapshot takeSnapshot()
+{
+    Snapshot s;
+    s.takenAtMs = QDateTime::currentMSecsSinceEpoch();
+    s.machine = readMachineInfo();
+    s.batteries = readBatteries();
+    s.cpu = parseProcStat(readFile(QStringLiteral("/proc/stat")));
+    s.memory = parseMeminfo(readFile(QStringLiteral("/proc/meminfo")));
+    s.network = parseNetDev(readFile(QStringLiteral("/proc/net/dev")));
+    s.gpus = readSysfsGpus();
+    s.sensors = readTemperatures();
+    s.processes = readProcesses();
+    for (auto it = s.processes.cbegin(); it != s.processes.cend(); ++it)
+        s.users.insert(it.key(), userName(it->uid));
+    return s;
 }
 
 QString formatDuration(double seconds)

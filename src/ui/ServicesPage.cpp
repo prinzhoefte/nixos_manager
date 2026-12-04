@@ -125,8 +125,9 @@ ServicesPage::ServicesPage(const AppContext &ctx, QWidget *parent)
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->setAlternatingRowColors(true);
-    for (int col = 0; col < 5; ++col)
-        m_table->horizontalHeader()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
+    // Interactive, fitted once per refresh in applyFilter(): ResizeToContents
+    // re-measures every row on each cell change, quadratic in the row count.
+    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     m_table->horizontalHeader()->setStretchLastSection(true);
     splitter->addWidget(m_table);
 
@@ -365,6 +366,8 @@ void ServicesPage::applyFilter()
         if (s.unit == keep)
             reselect = row;
     }
+    for (int col = 0; col < 5; ++col)
+        m_table->resizeColumnToContents(col);
     if (reselect >= 0)
         m_table->selectRow(reselect);
     else

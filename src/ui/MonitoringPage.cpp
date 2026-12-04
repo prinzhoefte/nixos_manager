@@ -4,6 +4,8 @@
 #include "core/CommandRunner.h"
 
 #include <QClipboard>
+#include <QFutureWatcher>
+#include <QtConcurrent>
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QDateTime>
@@ -35,6 +37,7 @@
 #include <cerrno>
 #include <csignal>
 #include <cstring>
+#include <functional>
 
 namespace nixm {
 
@@ -58,6 +61,20 @@ QColor severityColour(double fraction)
     if (fraction >= 0.80)
         return c.amber;
     return c.brand;
+}
+
+/// Runs `work` on the thread pool and hands its result to `done` on the GUI
+/// thread. `context` owns the watcher, so the result is dropped if it is gone.
+template <typename T>
+void runInBackground(QObject *context, std::function<T()> work,
+    std::function<void(const T &)> done)
+{
+    auto *watcher = new QFutureWatcher<T>(context);
+    QObject::connect(watcher, &QFutureWatcherBase::finished, context, [watcher, done] {
+        done(watcher->result());
+        watcher->deleteLater();
+    });
+    watcher->setFuture(QtConcurrent::run(std::move(work)));
 }
 
 QLabel *mutedLabel(const QString &text, QWidget *parent)
@@ -434,7 +451,10 @@ MonitoringPage::MonitoringPage(const AppContext &ctx, QWidget *parent)
     m_processes->setAlternatingRowColors(true);
     m_processes->setContextMenuPolicy(Qt::CustomContextMenu);
     auto *header = m_processes->horizontalHeader();
-    header->setSectionResizeMode(QHeaderView::ResizeToContents);
+    // Not ResizeToContents: that re-measures every row on each cell change,
+    // which for a few hundred processes took longer than the refresh interval
+    // and pinned the GUI thread. renderProcesses() fits the columns once.
+    header->setSectionResizeMode(QHeaderView::Interactive);
     header->setSectionResizeMode(1, QHeaderView::Stretch);
     header->setSectionsClickable(true);
     header->setSortIndicatorShown(true);
@@ -540,9 +560,23 @@ void MonitoringPage::hideEvent(QHideEvent *event)
 
 void MonitoringPage::sampleFast()
 {
+    // Reading a few hundred /proc and /sys files takes tens of milliseconds,
+    // so it happens off the GUI thread; only the widgets are updated here.
+    if (m_sampling)
+        return;
+    m_sampling = true;
+    runInBackground<SystemMonitor::Snapshot>(this, &SystemMonitor::takeSnapshot,
+        [this](const SystemMonitor::Snapshot &snapshot) {
+            m_sampling = false;
+            showSnapshot(snapshot);
+        });
+}
+
+void MonitoringPage::showSnapshot(const SystemMonitor::Snapshot &snapshot)
+{
     using namespace SystemMonitor;
     const ThemeColors &c = Theme::colors();
-    const MachineInfo info = readMachineInfo();
+    const MachineInfo &info = snapshot.machine;
 
     // This machine.
     QStringList facts;
@@ -552,7 +586,7 @@ void MonitoringPage::sampleFast()
     if (!info.cpuModel.isEmpty())
         facts << tr("%1 (%n thread(s))", nullptr, info.threads).arg(info.cpuModel);
     facts << tr("up %1").arg(formatDuration(info.uptimeSeconds));
-    for (const Battery &b : readBatteries())
+    for (const Battery &b : snapshot.batteries)
         facts << tr("battery %1 % (%2)").arg(b.percent).arg(b.status.toLower());
     m_machine->setText(QStringLiteral("<span style='font-size:13pt;font-weight:700;color:%1;'>%2"
                                       "</span>&nbsp;&nbsp;<span style='color:%3;'>%4</span>")
@@ -560,7 +594,7 @@ void MonitoringPage::sampleFast()
                                facts.join(QStringLiteral(" · ")).toHtmlEscaped()));
 
     // CPU.
-    const auto cpu = parseProcStat(readFile(QStringLiteral("/proc/stat")));
+    const auto &cpu = snapshot.cpu;
     quint64 ticksDelta = 0;
     if (!cpu.isEmpty() && m_lastCpu.size() == cpu.size()) {
         const double total = cpuPercent(m_lastCpu.at(0), cpu.at(0));
@@ -583,7 +617,7 @@ void MonitoringPage::sampleFast()
     m_lastCpu = cpu;
 
     // Memory.
-    const MemInfo mem = parseMeminfo(readFile(QStringLiteral("/proc/meminfo")));
+    const MemInfo &mem = snapshot.memory;
     if (mem.total > 0) {
         const double pct = 100.0 * mem.used() / mem.total;
         m_memTile.value->setText(QStringLiteral("%1 %").arg(pct, 0, 'f', 0));
@@ -595,8 +629,8 @@ void MonitoringPage::sampleFast()
     }
 
     // Network.
-    const NetTotals net = parseNetDev(readFile(QStringLiteral("/proc/net/dev")));
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const NetTotals &net = snapshot.network;
+    const qint64 now = snapshot.takenAtMs;
     if (m_lastNetAt > 0 && now > m_lastNetAt && net.rx >= m_lastNet.rx && net.tx >= m_lastNet.tx) {
         const double seconds = (now - m_lastNetAt) / 1000.0;
         const double down = (net.rx - m_lastNet.rx) / seconds;
@@ -611,8 +645,8 @@ void MonitoringPage::sampleFast()
     m_lastNet = net;
     m_lastNetAt = now;
 
-    // GPUs: sysfs straight away, NVIDIA through nvidia-smi without blocking.
-    updateGpus(readSysfsGpus());
+    // GPUs: sysfs from the snapshot, NVIDIA through nvidia-smi without blocking.
+    updateGpus(snapshot.gpus);
     if (!m_nvidiaSmi.isEmpty() && !m_nvidiaBusy) {
         m_nvidiaBusy = true;
         CommandRunner::captureAsync(this, m_nvidiaSmi, nvidiaSmiArgs(), [this](const QString &out) {
@@ -623,12 +657,12 @@ void MonitoringPage::sampleFast()
 
     // Sensors.
     QVector<MeterList::Row> sensorRows;
-    for (const Sensor &s : readTemperatures()) {
+    for (const Sensor &s : snapshot.sensors) {
         const double ceiling = s.critical > 0 ? s.critical : 100.0;
         sensorRows << MeterList::Row{ s.label, QString(), s.celsius / ceiling,
             QStringLiteral("%1 °C").arg(s.celsius, 0, 'f', 0) };
     }
-    for (const Battery &b : readBatteries()) {
+    for (const Battery &b : snapshot.batteries) {
         if (b.percent >= 0)
             sensorRows << MeterList::Row{ tr("Battery %1").arg(b.name), b.status,
                 // A full battery is good news, so the bar shows what is used up.
@@ -636,7 +670,7 @@ void MonitoringPage::sampleFast()
     }
     m_sensors->setRows(sensorRows);
 
-    updateProcesses(ticksDelta);
+    updateProcesses(snapshot, ticksDelta);
 }
 
 void MonitoringPage::updateGpus(const QVector<SystemMonitor::GpuInfo> &gpus)
@@ -675,15 +709,15 @@ void MonitoringPage::updateGpus(const QVector<SystemMonitor::GpuInfo> &gpus)
     }
 }
 
-void MonitoringPage::updateProcesses(quint64 totalTicksDelta)
+void MonitoringPage::updateProcesses(const SystemMonitor::Snapshot &snapshot,
+    quint64 totalTicksDelta)
 {
-    using namespace SystemMonitor;
+    const auto &procs = snapshot.processes;
     if (totalTicksDelta == 0) {
         if (m_lastProcs.isEmpty())
-            m_lastProcs = readProcesses();
+            m_lastProcs = procs;
         return;
     }
-    const auto procs = readProcesses();
     const int threads = qMax(1, int(m_lastCpu.size()) - 1);
     // Like top: 100 % is one fully busy thread.
     const double perThread = double(totalTicksDelta) / threads;
@@ -693,7 +727,8 @@ void MonitoringPage::updateProcesses(quint64 totalTicksDelta)
         const auto last = m_lastProcs.find(it.key());
         const quint64 before = last == m_lastProcs.cend() ? it->ticks : last->ticks;
         const double cpu = 100.0 * double(it->ticks - qMin(it->ticks, before)) / perThread;
-        m_procRows << ProcRow{ it.key(), it->name, userName(it->uid), cpu, it->rssBytes };
+        m_procRows << ProcRow{ it.key(), it->name, snapshot.users.value(it.key()), cpu,
+            it->rssBytes };
     }
     m_lastProcs = procs;
     renderProcesses();
@@ -773,6 +808,8 @@ void MonitoringPage::renderProcesses()
         m_processes->selectionModel()->setCurrentIndex(
             m_processes->model()->index(currentRow, 0), QItemSelectionModel::NoUpdate);
     m_processes->selectionModel()->select(selection, QItemSelectionModel::Select);
+    for (int column : { 0, 2, 3, 4 })
+        m_processes->resizeColumnToContents(column);
     m_processes->setUpdatesEnabled(true);
     block.unblock();
 
@@ -904,20 +941,10 @@ void MonitoringPage::showProcessMenu(const QPoint &pos)
     menu.exec(m_processes->viewport()->mapToGlobal(pos));
 }
 
-void MonitoringPage::sampleSlow()
-{
-    updateDrives();
-    if (!m_servicesBusy) {
-        m_servicesBusy = true;
-        CommandRunner::captureAsync(this, QStringLiteral("systemctl"), SystemMonitor::systemctlListArgs(),
-            [this](const QString &out) {
-                m_servicesBusy = false;
-                updateServices(out);
-            });
-    }
-}
+namespace {
 
-void MonitoringPage::updateDrives()
+/// The Drives box. Runs on a worker thread, so it touches no widgets.
+QVector<MeterList::Row> readDrives()
 {
     // Real filesystems only, once per device: /nix/store is usually a bind
     // mount of the root filesystem and would otherwise show twice.
@@ -939,11 +966,35 @@ void MonitoringPage::updateDrives()
         rows << MeterList::Row{ v.rootPath(),
             QStringLiteral("%1 · %2%3")
                 .arg(QString::fromLocal8Bit(v.device()), QString::fromLatin1(v.fileSystemType()),
-                    v.isReadOnly() ? tr(" · read-only") : QString()),
+                    v.isReadOnly() ? MonitoringPage::tr(" · read-only") : QString()),
             double(used) / double(v.bytesTotal()),
-            tr("%1 of %2").arg(bytes(used), bytes(v.bytesTotal())) };
+            MonitoringPage::tr("%1 of %2").arg(bytes(used), bytes(v.bytesTotal())) };
     }
-    m_drives->setRows(rows);
+    return rows;
+}
+
+} // namespace
+
+void MonitoringPage::sampleSlow()
+{
+    // statfs on a hung network mount can block for a long time; keep that
+    // away from the GUI thread too.
+    if (!m_drivesBusy) {
+        m_drivesBusy = true;
+        runInBackground<QVector<MeterList::Row>>(this, &readDrives,
+            [this](const QVector<MeterList::Row> &rows) {
+                m_drivesBusy = false;
+                m_drives->setRows(rows);
+            });
+    }
+    if (!m_servicesBusy) {
+        m_servicesBusy = true;
+        CommandRunner::captureAsync(this, QStringLiteral("systemctl"), SystemMonitor::systemctlListArgs(),
+            [this](const QString &out) {
+                m_servicesBusy = false;
+                updateServices(out);
+            });
+    }
 }
 
 // ── Services ─────────────────────────────────────────────────────────────────

@@ -144,6 +144,23 @@ struct MachineInfo {
 };
 MachineInfo readMachineInfo();
 
+// ── One tick of the Monitoring tab ───────────────────────────────────────────
+/// Everything the Monitoring tab reads each tick. Taking it only reads files,
+/// so it runs on a worker thread and the GUI thread just shows the result.
+struct Snapshot {
+    qint64 takenAtMs = 0;
+    MachineInfo machine;
+    QVector<Battery> batteries;
+    QVector<CpuTimes> cpu;
+    MemInfo memory;
+    NetTotals network;
+    QVector<GpuInfo> gpus;                  ///< sysfs only; NVIDIA is nvidia-smi
+    QVector<Sensor> sensors;
+    QHash<int, ProcSample> processes;
+    QHash<int, QString> users;              ///< pid → login name
+};
+Snapshot takeSnapshot();
+
 /// "3 d 4 h", "5 h 12 min", "42 min".
 QString formatDuration(double seconds);
 
