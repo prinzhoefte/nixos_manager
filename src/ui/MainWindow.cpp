@@ -1,11 +1,13 @@
 #include "MainWindow.h"
 
 #include "BrandHeader.h"
+#include "DiffView.h"
 #include "EditorPage.h"
 #include "GitPage.h"
 #include "HostsPage.h"
 #include "LogPane.h"
 #include "ModulesPage.h"
+#include "MonitoringPage.h"
 #include "OptionsPage.h"
 #include "PackagesPage.h"
 #include "SystemPage.h"
@@ -13,6 +15,7 @@
 #include "core/CommandRunner.h"
 #include "core/ConfigProject.h"
 #include "core/GitRepo.h"
+#include "core/NixFile.h"
 #include "core/PackageSearch.h"
 #include "core/SystemOps.h"
 
@@ -31,6 +34,11 @@
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QLabel>
+#include <QHBoxLayout>
+#include <QListWidget>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSplitter>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -110,6 +118,7 @@ void MainWindow::buildUi()
     m_editor = new EditorPage(m_ctx, this);
     m_git = new GitPage(m_ctx, this);
     m_system = new SystemPage(m_ctx, this);
+    m_monitoring = new MonitoringPage(m_ctx, this);
 
     m_tabs->addTab(m_hosts, Theme::icon(QStringLiteral("host")), tr("&Hosts"));
     m_tabs->addTab(m_modules, Theme::icon(QStringLiteral("module")), tr("&Modules"));
@@ -118,6 +127,7 @@ void MainWindow::buildUi()
     m_tabs->addTab(m_editor, Theme::icon(QStringLiteral("editor")), tr("&Editor"));
     m_tabs->addTab(m_git, Theme::icon(QStringLiteral("branch")), tr("&Git"));
     m_tabs->addTab(m_system, Theme::icon(QStringLiteral("system")), tr("&System"));
+    m_tabs->addTab(m_monitoring, Theme::icon(QStringLiteral("monitor")), tr("Moni&toring"));
     m_tabs->setIconSize(QSize(16, 16));
 
     // Ctrl+1 … Ctrl+7 jump straight to a page; the tooltip says so.
@@ -132,7 +142,8 @@ void MainWindow::buildUi()
 
     m_header = new BrandHeader(this);
     connect(m_header, &BrandHeader::openRequested, this, &MainWindow::chooseProject);
-    connect(m_header, &BrandHeader::saveRequested, this, [this] { saveAll(); });
+    connect(m_header, &BrandHeader::saveRequested, this, &MainWindow::saveFromUser);
+    connect(m_header, &BrandHeader::reviewRequested, this, [this] { reviewChanges(false); });
     connect(m_header, &BrandHeader::reloadRequested, this, &MainWindow::reloadProject);
     connect(m_header, &BrandHeader::themeToggleRequested, this, &MainWindow::toggleTheme);
 
@@ -173,6 +184,11 @@ void MainWindow::buildUi()
     connect(m_packages, &PackagesPage::openFileRequested, this, openInEditor);
     connect(m_options, &OptionsPage::openFileRequested, this, openInEditor);
     connect(m_git, &GitPage::openFileRequested, this, openInEditor);
+    connect(m_system, &SystemPage::openFileRequested, this,
+        [this](const QString &path, int line) {
+            m_editor->openFile(path, line);
+            m_tabs->setCurrentWidget(m_editor);
+        });
 
     auto onModified = [this] {
         updateDirtyState();
@@ -212,6 +228,7 @@ void MainWindow::buildUi()
     connect(m_git, &GitPage::statusMessage, this, showStatus);
     connect(m_editor, &EditorPage::statusMessage, this, showStatus);
     connect(m_system, &SystemPage::statusMessage, this, showStatus);
+    connect(m_monitoring, &MonitoringPage::statusMessage, this, showStatus);
 
     connect(m_hosts, &HostsPage::rebuildRequested, this, [this](const QString &host) {
         m_system->startRebuildFor(host);
@@ -257,7 +274,11 @@ void MainWindow::buildActions()
     m_saveAction = fileMenu->addAction(tr("&Save all changes"));
     m_saveAction->setShortcut(QKeySequence::Save);
     m_saveAction->setEnabled(false);
-    connect(m_saveAction, &QAction::triggered, this, [this] { saveAll(); });
+    connect(m_saveAction, &QAction::triggered, this, &MainWindow::saveFromUser);
+
+    auto *reviewAction = fileMenu->addAction(tr("Re&view unsaved changes…"));
+    reviewAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+D")));
+    connect(reviewAction, &QAction::triggered, this, [this] { reviewChanges(false); });
 
     m_reloadAction = fileMenu->addAction(tr("&Reload from disk"));
     m_reloadAction->setShortcut(QKeySequence::Refresh);
@@ -345,13 +366,10 @@ void MainWindow::restyle()
     // Anything that bakes a colour into a pixmap or into rich text has to be
     // rebuilt when the palette changes.
     m_header->applyTheme();
-    m_tabs->setTabIcon(0, Theme::icon(QStringLiteral("host")));
-    m_tabs->setTabIcon(1, Theme::icon(QStringLiteral("module")));
-    m_tabs->setTabIcon(2, Theme::icon(QStringLiteral("package")));
-    m_tabs->setTabIcon(3, Theme::icon(QStringLiteral("options")));
-    m_tabs->setTabIcon(4, Theme::icon(QStringLiteral("editor")));
-    m_tabs->setTabIcon(5, Theme::icon(QStringLiteral("branch")));
-    m_tabs->setTabIcon(6, Theme::icon(QStringLiteral("system")));
+    const char *tabIcons[] = { "host", "module", "package", "options", "editor", "branch",
+        "system", "monitor" };
+    for (int i = 0; i < m_tabs->count(); ++i)
+        m_tabs->setTabIcon(i, Theme::icon(QLatin1String(tabIcons[i])));
     QApplication::setWindowIcon(Theme::logo());
 
     m_hosts->applyTheme();
@@ -361,6 +379,7 @@ void MainWindow::restyle()
     m_editor->applyTheme();
     m_git->applyTheme();
     m_system->applyTheme();
+    m_monitoring->applyTheme();
     m_log->applyTheme();
 
     refreshAll();
@@ -482,6 +501,109 @@ void MainWindow::reloadProject()
     m_ctx.project->reloadAll();
     refreshAll();
     statusBar()->showMessage(tr("Reloaded from disk."), 5000);
+}
+
+void MainWindow::saveFromUser()
+{
+    if (!m_ctx.project->hasUnsavedChanges())
+        return;
+    if (QSettings().value(QStringLiteral("editing/reviewBeforeSave"), true).toBool())
+        reviewChanges(true);
+    else
+        saveAll();
+}
+
+bool MainWindow::reviewChanges(bool beforeSave)
+{
+    const QVector<NixFile *> dirty = m_ctx.project->dirtyFiles();
+    if (dirty.isEmpty()) {
+        statusBar()->showMessage(tr("No unsaved changes."), 5000);
+        return false;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Unsaved changes"));
+    dialog.resize(1000, 640);
+    auto *layout = new QVBoxLayout(&dialog);
+
+    auto *intro = new QLabel(tr("This is what saving will write, compared with the files on "
+                                "disk."),
+        &dialog);
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+
+    auto *splitter = new QSplitter(Qt::Horizontal, &dialog);
+    auto *files = new QListWidget(splitter);
+    auto *diff = makeDiffView(splitter, QString());
+    splitter->addWidget(files);
+    splitter->addWidget(diff);
+    splitter->setSizes({ 260, 740 });
+    layout->addWidget(splitter, 1);
+
+    const QDir root(m_ctx.project->root());
+    for (NixFile *f : dirty) {
+        auto *item = new QListWidgetItem(Theme::dot(Theme::colors().amber),
+            root.relativeFilePath(f->path()), files);
+        item->setData(Qt::UserRole, f->path());
+    }
+    auto fileFor = [this, files]() -> NixFile * {
+        QListWidgetItem *item = files->currentItem();
+        return item ? m_ctx.project->file(item->data(Qt::UserRole).toString()) : nullptr;
+    };
+    connect(files, &QListWidget::currentItemChanged, &dialog, [&, fileFor] {
+        NixFile *f = fileFor();
+        if (f)
+            showDiffText(diff, unifiedDiff(f->path(), f->text(), root.relativeFilePath(f->path())));
+        else
+            diff->clear();
+    });
+    files->setCurrentRow(0);
+
+    auto *always = new QCheckBox(tr("Show this before every save"), &dialog);
+    always->setChecked(QSettings().value(QStringLiteral("editing/reviewBeforeSave"), true).toBool());
+    connect(always, &QCheckBox::toggled, this,
+        [](bool on) { QSettings().setValue(QStringLiteral("editing/reviewBeforeSave"), on); });
+
+    auto *buttons = new QDialogButtonBox(&dialog);
+    auto *discard = buttons->addButton(tr("Discard this file's changes"),
+        QDialogButtonBox::ActionRole);
+    discard->setProperty("danger", true);
+    auto *save = buttons->addButton(tr("Save all"), QDialogButtonBox::AcceptRole);
+    Theme::makePrimary(save);
+    save->setDefault(beforeSave);
+    buttons->addButton(QDialogButtonBox::Close);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    bool discarded = false;
+    connect(discard, &QPushButton::clicked, &dialog, [&, fileFor] {
+        NixFile *f = fileFor();
+        if (!f)
+            return;
+        if (QMessageBox::question(&dialog, tr("Discard changes"),
+                tr("Throw away the unsaved changes to %1?").arg(root.relativeFilePath(f->path())),
+                QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel)
+            != QMessageBox::Discard)
+            return;
+        f->load();
+        discarded = true;
+        delete files->currentItem();
+        if (files->count() == 0)
+            dialog.reject();
+    });
+
+    auto *bottom = new QHBoxLayout;
+    bottom->addWidget(always);
+    bottom->addStretch(1);
+    bottom->addWidget(buttons);
+    layout->addLayout(bottom);
+
+    const bool accepted = dialog.exec() == QDialog::Accepted;
+    if (discarded)
+        refreshAll();
+    if (accepted)
+        saveAll();
+    return accepted;
 }
 
 bool MainWindow::saveAll()

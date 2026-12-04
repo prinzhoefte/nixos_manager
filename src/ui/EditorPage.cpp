@@ -21,6 +21,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSplitter>
+#include <QTextBlock>
 #include <QTimer>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -156,7 +157,7 @@ void EditorPage::onTreeActivated(const QModelIndex &index)
         openFile(path);
 }
 
-void EditorPage::openFile(const QString &absPath)
+void EditorPage::openFile(const QString &absPath, int line)
 {
     if (absPath.isEmpty())
         return;
@@ -194,6 +195,15 @@ void EditorPage::openFile(const QString &absPath)
     if (index.isValid()) {
         m_tree->setCurrentIndex(index);
         m_tree->scrollTo(index);
+    }
+
+    if (line > 0) {
+        const QTextBlock block = m_editor->document()->findBlockByNumber(line - 1);
+        if (block.isValid()) {
+            m_editor->setTextCursor(QTextCursor(block));
+            m_editor->centerCursor();
+            m_editor->setFocus();
+        }
     }
 }
 

@@ -14,6 +14,7 @@ class QProgressBar;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
+class QTreeWidget;
 
 namespace nixm {
 
@@ -41,14 +42,25 @@ signals:
     void statusMessage(const QString &text);
     /// While a rebuild runs: 0–100, or -1 when there is nothing to measure yet.
     void rebuildProgress(int percent, const QString &text);
+    /// A check finding was double-clicked.
+    void openFileRequested(const QString &absPath, int line);
 
 private:
     QWidget *buildRebuildGroup();
+    QWidget *buildCheckGroup();
     QWidget *buildGenerationsGroup();
     QWidget *buildFlakeGroup();
     QWidget *buildCleanupGroup();
 
     void runRebuild();
+    void runCheck();
+    void runPreview();
+    void runCompareGenerations();
+    /// Parses what the check step that just ended printed.
+    void finishCheckStep(int exitCode);
+    SystemOps::RemoteTarget remoteTarget() const;
+    void loadRemoteTarget();
+    void saveRemoteTarget();
     void runRollback();
     void runDeleteGenerations();
     void runFlakeUpdate(bool selectedOnly);
@@ -63,13 +75,27 @@ private:
     QComboBox *m_actionBox = nullptr;
     QLineEdit *m_extraArgs = nullptr;
     QCheckBox *m_saveFirst = nullptr;
+    QLineEdit *m_targetHost = nullptr;
+    QLineEdit *m_buildHost = nullptr;
+    QCheckBox *m_remoteSudo = nullptr;
+    QLabel *m_remoteHint = nullptr;
     QPushButton *m_rebuildButton = nullptr;
     QProgressBar *m_rebuildBar = nullptr;
     QLabel *m_rebuildStatus = nullptr;
     RebuildProgress m_progress;
     bool m_rebuildRunning = false;
 
+    QPushButton *m_checkButton = nullptr;
+    QPushButton *m_previewButton = nullptr;
+    QTreeWidget *m_problems = nullptr;
+    QLabel *m_checkSummary = nullptr;
+    bool m_checkRunning = false;
+    QString m_checkTool;
+    QString m_checkOutput;
+    int m_checkIssueCount = 0;
+
     QTableWidget *m_generations = nullptr;
+    QPushButton *m_compareButton = nullptr;
     QPushButton *m_rollbackButton = nullptr;
     QPushButton *m_deleteGenButton = nullptr;
 

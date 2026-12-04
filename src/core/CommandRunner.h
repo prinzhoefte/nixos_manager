@@ -29,6 +29,9 @@ public:
         QStringList args;
         QString workDir;
         Privilege privilege = AsUser;
+        /// Keep going when this step exits non-zero. For checks such as
+        /// linters, whose exit code reports findings rather than a failure.
+        bool continueOnError = false;
     };
 
     explicit CommandRunner(QObject *parent = nullptr);

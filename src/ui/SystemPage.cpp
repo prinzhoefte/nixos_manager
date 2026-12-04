@@ -6,6 +6,8 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
+#include <QDirIterator>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QGuiApplication>
@@ -19,7 +21,9 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QSpinBox>
+#include <QStandardPaths>
 #include <QTableWidget>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 namespace nixm {
@@ -38,6 +42,7 @@ SystemPage::SystemPage(const AppContext &ctx, QWidget *parent)
     layout->setContentsMargins(8, 8, 8, 8);
 
     layout->addWidget(buildRebuildGroup());
+    layout->addWidget(buildCheckGroup());
     layout->addWidget(buildGenerationsGroup());
     layout->addWidget(buildFlakeGroup());
     layout->addWidget(buildCleanupGroup());
@@ -51,6 +56,18 @@ SystemPage::SystemPage(const AppContext &ctx, QWidget *parent)
     connect(m_ctx.runner, &CommandRunner::output, this, [this](const QString &chunk) {
         if (m_rebuildRunning && m_progress.feed(chunk))
             showRebuildProgress();
+        if (m_checkRunning)
+            m_checkOutput += chunk;
+    });
+    connect(m_ctx.runner, &CommandRunner::stepStarted, this, [this](const QString &label) {
+        if (!m_checkRunning)
+            return;
+        m_checkTool = label.section(QLatin1Char(' '), 0, 0);
+        m_checkOutput.clear();
+    });
+    connect(m_ctx.runner, &CommandRunner::stepFinished, this, [this](const QString &, int code) {
+        if (m_checkRunning)
+            finishCheckStep(code);
     });
     connect(m_ctx.runner, &CommandRunner::batchFinished, this, [this](bool ok) {
         if (m_rebuildRunning) {
@@ -60,6 +77,13 @@ SystemPage::SystemPage(const AppContext &ctx, QWidget *parent)
             m_rebuildStatus->setText(ok ? tr("Rebuild finished.")
                                         : tr("Rebuild did not finish — see the command output."));
             emit rebuildProgress(ok ? 100 : -1, m_rebuildStatus->text());
+        }
+        if (m_checkRunning) {
+            m_checkRunning = false;
+            m_checkSummary->setText(m_checkIssueCount == 0
+                    ? tr("No problems found.")
+                    : tr("%n problem(s) found — double-click one to open it in the editor.",
+                          nullptr, m_checkIssueCount));
         }
         if (ok)
             refreshGenerations();
@@ -85,10 +109,42 @@ QWidget *SystemPage::buildRebuildGroup()
     m_extraArgs = new QLineEdit(group);
     m_extraArgs->setPlaceholderText(QStringLiteral("--show-trace  --option substituters …"));
     form->addRow(tr("Extra arguments:"), m_extraArgs);
-    m_hostBox->setMaximumWidth(480);
-    m_actionBox->setMaximumWidth(480);
-    m_extraArgs->setMaximumWidth(480);
+
+    // Deploying to another machine: remembered per host.
+    m_targetHost = new QLineEdit(group);
+    m_targetHost->setPlaceholderText(tr("this machine — or user@host to deploy over SSH"));
+    m_targetHost->setClearButtonEnabled(true);
+    form->addRow(tr("Deploy to:"), m_targetHost);
+    m_buildHost = new QLineEdit(group);
+    m_buildHost->setPlaceholderText(tr("this machine — or user@host to build there"));
+    m_buildHost->setClearButtonEnabled(true);
+    form->addRow(tr("Build on:"), m_buildHost);
+    m_remoteSudo = new QCheckBox(tr("Use sudo on the target (--use-remote-sudo)"), group);
+    m_remoteSudo->setToolTip(tr("For a target user other than root. It needs passwordless sudo "
+                                "there, since there is no terminal to type a password into."));
+    form->addRow(QString(), m_remoteSudo);
+
+    for (QWidget *w : { static_cast<QWidget *>(m_hostBox), static_cast<QWidget *>(m_actionBox),
+             static_cast<QWidget *>(m_extraArgs), static_cast<QWidget *>(m_targetHost),
+             static_cast<QWidget *>(m_buildHost) })
+        w->setMaximumWidth(480);
     layout->addLayout(form);
+
+    m_remoteHint = new QLabel(group);
+    m_remoteHint->setWordWrap(true);
+    m_remoteHint->setEnabled(false);
+    layout->addWidget(m_remoteHint);
+    auto updateRemote = [this] {
+        const QString target = m_targetHost->text().trimmed();
+        m_remoteSudo->setEnabled(!target.isEmpty());
+        m_remoteHint->setVisible(!target.isEmpty());
+        m_remoteHint->setText(tr("Activates on %1 over SSH, so nothing runs as root here. SSH "
+                                 "must log in without a password prompt (a key or an agent).")
+                                  .arg(target.toHtmlEscaped()));
+    };
+    connect(m_targetHost, &QLineEdit::textChanged, this, updateRemote);
+    connect(m_hostBox, &QComboBox::currentTextChanged, this, [this] { loadRemoteTarget(); });
+    updateRemote();
 
     m_saveFirst = new QCheckBox(tr("Save modified files before rebuilding"), group);
     m_saveFirst->setChecked(true);
@@ -165,6 +221,52 @@ void SystemPage::showRebuildProgress()
     emit rebuildProgress(percent, m_progress.description());
 }
 
+QWidget *SystemPage::buildCheckGroup()
+{
+    auto *group = new QGroupBox(tr("Check and preview"), this);
+    auto *layout = new QVBoxLayout(group);
+
+    auto *hint = new QLabel(tr("<b>Check</b> evaluates every host without building it and runs "
+                               "statix, deadnix and nixfmt over the tree. <b>Preview</b> builds "
+                               "the host picked above and lists the packages that would change "
+                               "against the running system — nothing is activated."),
+        group);
+    hint->setWordWrap(true);
+    hint->setEnabled(false);
+    layout->addWidget(hint);
+
+    auto *row = new QHBoxLayout;
+    m_checkButton = new QPushButton(tr("Check configuration"), group);
+    m_checkButton->setIcon(Theme::icon(QStringLiteral("check")));
+    connect(m_checkButton, &QPushButton::clicked, this, &SystemPage::runCheck);
+    row->addWidget(m_checkButton);
+    m_previewButton = new QPushButton(tr("Preview changes"), group);
+    m_previewButton->setIcon(Theme::icon(QStringLiteral("compare")));
+    connect(m_previewButton, &QPushButton::clicked, this, &SystemPage::runPreview);
+    row->addWidget(m_previewButton);
+    m_checkSummary = new QLabel(group);
+    row->addWidget(m_checkSummary, 1);
+    layout->addLayout(row);
+
+    m_problems = new QTreeWidget(group);
+    m_problems->setHeaderLabels({ tr("Where"), tr("Problem"), tr("Tool") });
+    m_problems->setRootIsDecorated(false);
+    m_problems->setAlternatingRowColors(true);
+    m_problems->header()->setStretchLastSection(false);
+    m_problems->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_problems->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_problems->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_problems->setMinimumHeight(140);
+    m_problems->setVisible(false);
+    connect(m_problems, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) {
+        const QString path = item->data(0, Qt::UserRole).toString();
+        if (!path.isEmpty())
+            emit openFileRequested(path, item->data(0, Qt::UserRole + 1).toInt());
+    });
+    layout->addWidget(m_problems);
+    return group;
+}
+
 QWidget *SystemPage::buildGenerationsGroup()
 {
     auto *group = new QGroupBox(tr("System generations"), this);
@@ -188,6 +290,13 @@ QWidget *SystemPage::buildGenerationsGroup()
     refreshButton->setIcon(Theme::icon(QStringLiteral("reload")));
     connect(refreshButton, &QPushButton::clicked, this, &SystemPage::refreshGenerations);
     row->addWidget(refreshButton);
+
+    m_compareButton = new QPushButton(tr("Compare"), group);
+    m_compareButton->setIcon(Theme::icon(QStringLiteral("compare")));
+    m_compareButton->setToolTip(tr("One generation selected: what changed between it and the "
+                                   "running system. Two selected: what changed between them."));
+    connect(m_compareButton, &QPushButton::clicked, this, &SystemPage::runCompareGenerations);
+    row->addWidget(m_compareButton);
 
     m_rollbackButton = new QPushButton(tr("Roll back to selected"), group);
     connect(m_rollbackButton, &QPushButton::clicked, this, &SystemPage::runRollback);
@@ -406,6 +515,9 @@ void SystemPage::startRebuildFor(const QString &host)
 void SystemPage::setControlsEnabled(bool enabled)
 {
     m_rebuildButton->setEnabled(enabled);
+    m_checkButton->setEnabled(enabled);
+    m_previewButton->setEnabled(enabled);
+    m_compareButton->setEnabled(enabled);
     m_rollbackButton->setEnabled(enabled);
     m_deleteGenButton->setEnabled(enabled);
     m_updateAll->setEnabled(enabled && m_ctx.project
@@ -428,10 +540,19 @@ void SystemPage::runRebuild()
     const QStringList extra = m_extraArgs->text().split(QLatin1Char(' '), Qt::SkipEmptyParts);
     const bool isFlake = m_ctx.project->kind() == ConfigProject::Flake;
 
+    const SystemOps::RemoteTarget remote = remoteTarget();
+    saveRemoteTarget();
     const auto step = SystemOps::rebuild(action, m_ctx.project->root(),
-        isFlake ? m_hostBox->currentText() : QString(), isFlake, extra);
+        isFlake ? m_hostBox->currentText() : QString(), isFlake, extra, remote);
 
-    if (SystemOps::rebuildNeedsRoot(action)) {
+    if (SystemOps::rebuildNeedsRoot(action) && !remote.targetHost.isEmpty()) {
+        const auto answer = QMessageBox::question(this, tr("Deploy"),
+            tr("Deploy to %1 now?\n\n%2")
+                .arg(remote.targetHost, m_ctx.runner->commandLine(step)),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        if (answer != QMessageBox::Yes)
+            return;
+    } else if (SystemOps::rebuildNeedsRoot(action)) {
         const auto answer = QMessageBox::question(this, tr("Rebuild"),
             tr("Run this now?\n\n%1\n\nYou will be asked for your password.")
                 .arg(m_ctx.runner->commandLine(step)),
@@ -463,6 +584,143 @@ QVector<int> SystemPage::selectedGenerations() const
             out.push_back(number);
     }
     return out;
+}
+
+SystemOps::RemoteTarget SystemPage::remoteTarget() const
+{
+    SystemOps::RemoteTarget remote;
+    remote.targetHost = m_targetHost->text().trimmed();
+    remote.buildHost = m_buildHost->text().trimmed();
+    remote.useRemoteSudo = m_remoteSudo->isChecked();
+    return remote;
+}
+
+void SystemPage::loadRemoteTarget()
+{
+    const QString key = QStringLiteral("deploy/%1/").arg(m_hostBox->currentText());
+    QSettings settings;
+    m_targetHost->setText(settings.value(key + QStringLiteral("target")).toString());
+    m_buildHost->setText(settings.value(key + QStringLiteral("buildHost")).toString());
+    m_remoteSudo->setChecked(settings.value(key + QStringLiteral("remoteSudo"), false).toBool());
+}
+
+void SystemPage::saveRemoteTarget()
+{
+    const QString key = QStringLiteral("deploy/%1/").arg(m_hostBox->currentText());
+    QSettings settings;
+    settings.setValue(key + QStringLiteral("target"), m_targetHost->text().trimmed());
+    settings.setValue(key + QStringLiteral("buildHost"), m_buildHost->text().trimmed());
+    settings.setValue(key + QStringLiteral("remoteSudo"), m_remoteSudo->isChecked());
+}
+
+void SystemPage::runCheck()
+{
+    if (!m_ctx.project || !m_ctx.project->isOpen())
+        return;
+    if (m_ctx.project->hasUnsavedChanges())
+        emit saveRequested();
+
+    const QString root = m_ctx.project->root();
+    QVector<QPair<QString, QString>> hosts;
+    for (const HostInfo &h : m_ctx.project->hosts())
+        hosts << qMakePair(h.name, h.entryFile);
+
+    // Every .nix file in the tree, skipping hidden directories and build links.
+    QStringList files;
+    QDirIterator it(root, { QStringLiteral("*.nix") }, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        const QString rel = QDir(root).relativeFilePath(path);
+        if (rel.startsWith(QLatin1Char('.')) || rel.contains(QLatin1String("/."))
+            || rel.startsWith(QLatin1String("result")))
+            continue;
+        files << rel;
+    }
+
+    const auto steps = SystemOps::checkConfiguration(root,
+        m_ctx.project->kind() == ConfigProject::Flake, hosts, files);
+    m_problems->clear();
+    m_checkIssueCount = 0;
+    m_checkRunning = true;
+    if (!m_ctx.runner->run(steps)) {
+        m_checkRunning = false;
+        return;
+    }
+    m_problems->setVisible(true);
+    m_checkSummary->setText(tr("Checking…"));
+}
+
+void SystemPage::finishCheckStep(int exitCode)
+{
+    const ThemeColors &c = Theme::colors();
+    const QString root = m_ctx.project->root();
+    auto issues = SystemOps::parseCheckOutput(m_checkTool, m_checkOutput, root);
+
+    // A linter that failed without saying what it found could not run at all,
+    // e.g. `nix run` without network access.
+    if (issues.isEmpty() && exitCode != 0 && m_checkTool != QLatin1String("eval")) {
+        SystemOps::CheckIssue i;
+        i.tool = m_checkTool;
+        i.severity = SystemOps::CheckIssue::Warning;
+        i.message = tr("%1 could not run — see the command output.").arg(m_checkTool);
+        issues << i;
+    }
+
+    for (const auto &issue : std::as_const(issues)) {
+        auto *item = new QTreeWidgetItem(m_problems);
+        QString where = issue.file.isEmpty() ? tr("(configuration)")
+                                             : QDir(root).relativeFilePath(issue.file);
+        if (issue.line > 0)
+            where += QStringLiteral(":%1").arg(issue.line);
+        item->setText(0, where);
+        item->setText(1, issue.message);
+        item->setToolTip(1, issue.message);
+        item->setText(2, issue.tool);
+        item->setData(0, Qt::UserRole, issue.file);
+        item->setData(0, Qt::UserRole + 1, issue.line);
+        const QColor colour = issue.severity == SystemOps::CheckIssue::Error ? c.danger
+            : issue.severity == SystemOps::CheckIssue::Warning              ? c.amber
+                                                                           : c.accent;
+        item->setIcon(0, Theme::dot(colour));
+        ++m_checkIssueCount;
+    }
+    m_checkOutput.clear();
+}
+
+void SystemPage::runPreview()
+{
+    if (!m_ctx.project || !m_ctx.project->isOpen())
+        return;
+    if (m_saveFirst->isChecked() && m_ctx.project->hasUnsavedChanges())
+        emit saveRequested();
+
+    // The result link lives in the cache rather than the configuration tree,
+    // and is replaced by the next preview.
+    const QString outDir
+        = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/preview");
+    QDir().mkpath(outDir);
+
+    const bool isFlake = m_ctx.project->kind() == ConfigProject::Flake;
+    const QStringList extra = m_extraArgs->text().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (m_ctx.runner->run(SystemOps::previewRebuild(m_ctx.project->root(),
+            isFlake ? m_hostBox->currentText() : QString(), isFlake, extra, outDir)))
+        emit statusMessage(tr("Building to compare with the running system…"));
+}
+
+void SystemPage::runCompareGenerations()
+{
+    QVector<int> selected = selectedGenerations();
+    std::sort(selected.begin(), selected.end());
+    if (selected.isEmpty() || selected.size() > 2) {
+        QMessageBox::information(this, tr("Compare generations"),
+            tr("Select one generation to compare with the running system, or two to compare "
+               "with each other."));
+        return;
+    }
+    const QString from = SystemOps::generationPath(selected.first());
+    const QString to = selected.size() == 2 ? SystemOps::generationPath(selected.last())
+                                            : QString::fromLatin1(SystemOps::kCurrentSystem);
+    m_ctx.runner->run(SystemOps::diffClosures(from, to));
 }
 
 void SystemPage::runRollback()
@@ -569,6 +827,9 @@ void SystemPage::applyTheme()
     m_rebuildButton->setIcon(Theme::icon(QStringLiteral("run"), c.textOnBrand));
     m_cleanupButton->setIcon(Theme::icon(QStringLiteral("broom"), c.textOnBrand));
     m_deleteGenButton->setIcon(Theme::icon(QStringLiteral("trash")));
+    m_checkButton->setIcon(Theme::icon(QStringLiteral("check")));
+    m_previewButton->setIcon(Theme::icon(QStringLiteral("compare")));
+    m_compareButton->setIcon(Theme::icon(QStringLiteral("compare")));
     Theme::makePrimary(m_rebuildButton);
     Theme::makePrimary(m_cleanupButton);
     refreshGenerations();

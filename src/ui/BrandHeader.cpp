@@ -60,6 +60,8 @@ BrandHeader::BrandHeader(QWidget *parent)
 
     m_dirty = new QLabel(this);
     m_dirty->setTextFormat(Qt::RichText);
+    m_dirty->setToolTip(tr("Review the unsaved changes"));
+    connect(m_dirty, &QLabel::linkActivated, this, &BrandHeader::reviewRequested);
     m_dirty->setVisible(false);
     layout->addWidget(m_dirty);
 
@@ -155,9 +157,9 @@ void BrandHeader::setDirtyCount(int count)
     }
     const ThemeColors &c = Theme::colors();
     // Amber is the app's single "needs your attention" signal.
-    m_dirty->setText(
-        QStringLiteral("<span style='color:%1;font-weight:700;font-size:8.5pt;'>&#9679; %2</span>")
-            .arg(c.amber.name(), tr("%n unsaved file(s)", nullptr, count)));
+    m_dirty->setText(QStringLiteral("<a href='review' style='color:%1;font-weight:700;"
+                                    "font-size:8.5pt;text-decoration:none;'>&#9679; %2</a>")
+                         .arg(c.amber.name(), tr("%n unsaved file(s)", nullptr, count)));
     m_dirty->setVisible(true);
 }
 

@@ -30,10 +30,52 @@ QVector<RebuildAction> allRebuildActions();
 /// True when the action changes the running or booted system.
 bool rebuildNeedsRoot(RebuildAction a);
 
+/// Where a rebuild is built and activated. Empty means this machine.
+struct RemoteTarget {
+    QString targetHost;          ///< `--target-host`, e.g. "root@server"
+    QString buildHost;           ///< `--build-host`
+    bool useRemoteSudo = false;  ///< `--use-remote-sudo` on the target
+};
+
 /// `nixos-rebuild <action> --flake <root>#<host>` (or without --flake for a
-/// plain /etc/nixos tree).
+/// plain /etc/nixos tree). With a target host the activation happens over SSH,
+/// so nothing runs as root locally.
 CommandRunner::Step rebuild(RebuildAction action, const QString &root, const QString &host,
-    bool isFlake, const QStringList &extraArgs = {});
+    bool isFlake, const QStringList &extraArgs = {}, const RemoteTarget &remote = {});
+
+/// The store path of a system generation's profile link.
+QString generationPath(int generation);
+constexpr const char *kCurrentSystem = "/run/current-system";
+
+/// What changes between two system closures: package versions added, removed
+/// and upgraded. Uses `nvd` when installed, `nix store diff-closures` otherwise.
+CommandRunner::Step diffClosures(const QString &from, const QString &to);
+
+/// Builds `host` without activating it, into `outDir`/result, then compares
+/// the result with the running system.
+QVector<CommandRunner::Step> previewRebuild(const QString &root, const QString &host,
+    bool isFlake, const QStringList &extraArgs, const QString &outDir);
+
+/// Evaluates every host and runs statix, deadnix and `nixfmt --check` over
+/// `nixFiles`. A linter that is not installed runs through `nix run nixpkgs#…`.
+/// Every step continues on error, since findings are reported by exit code.
+QVector<CommandRunner::Step> checkConfiguration(const QString &root, bool isFlake,
+    const QVector<QPair<QString, QString>> &hosts, const QStringList &nixFiles);
+
+/// One finding from checkConfiguration's output.
+struct CheckIssue {
+    enum Severity { Error, Warning, Style };
+    Severity severity = Warning;
+    QString tool;        ///< "eval", "statix", "deadnix", "nixfmt"
+    QString file;        ///< absolute path inside `root`, or empty
+    int line = 0;        ///< 1-based, 0 when unknown
+    int column = 0;
+    QString message;
+};
+/// Parses the output of one check step. Store paths of the copied flake
+/// source (`/nix/store/…-source/hosts/x.nix`) are mapped back into `root`.
+QVector<CheckIssue> parseCheckOutput(const QString &tool, const QString &output,
+    const QString &root);
 
 /// Reads the system profile. Safe to call as a normal user.
 ///

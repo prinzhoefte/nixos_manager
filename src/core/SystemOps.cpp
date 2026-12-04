@@ -57,7 +57,7 @@ bool rebuildNeedsRoot(RebuildAction a)
 }
 
 CommandRunner::Step rebuild(RebuildAction action, const QString &root, const QString &host,
-    bool isFlake, const QStringList &extraArgs)
+    bool isFlake, const QStringList &extraArgs, const RemoteTarget &remote)
 {
     CommandRunner::Step s;
     s.label = QStringLiteral("nixos-rebuild %1").arg(rebuildActionName(action));
@@ -69,12 +69,221 @@ CommandRunner::Step rebuild(RebuildAction action, const QString &root, const QSt
             target += QLatin1Char('#') + host;
         s.args << QStringLiteral("--flake") << target;
     }
+    if (!remote.targetHost.isEmpty())
+        s.args << QStringLiteral("--target-host") << remote.targetHost;
+    if (!remote.buildHost.isEmpty())
+        s.args << QStringLiteral("--build-host") << remote.buildHost;
+    if (!remote.targetHost.isEmpty() && remote.useRemoteSudo)
+        s.args << QStringLiteral("--use-remote-sudo");
     s.args << extraArgs;
     // `build` writes ./result into the working directory; keep that inside the
     // configuration tree rather than wherever the app happens to have started.
     s.workDir = root;
-    s.privilege = rebuildNeedsRoot(action) ? CommandRunner::AsRoot : CommandRunner::AsUser;
+    // Deploying elsewhere activates over SSH; only a local activation needs root.
+    s.privilege = rebuildNeedsRoot(action) && remote.targetHost.isEmpty() ? CommandRunner::AsRoot
+                                                                           : CommandRunner::AsUser;
     return s;
+}
+
+QString generationPath(int generation)
+{
+    return QStringLiteral("%1-%2-link").arg(QLatin1String(kSystemProfile)).arg(generation);
+}
+
+CommandRunner::Step diffClosures(const QString &from, const QString &to)
+{
+    CommandRunner::Step s;
+    s.label = QStringLiteral("compare %1 with %2").arg(from, to);
+    if (!QStandardPaths::findExecutable(QStringLiteral("nvd")).isEmpty()) {
+        s.program = QStringLiteral("nvd");
+        s.args << QStringLiteral("diff") << from << to;
+    } else {
+        s.program = QStringLiteral("nix");
+        s.args << QStringLiteral("--extra-experimental-features") << QStringLiteral("nix-command")
+               << QStringLiteral("store") << QStringLiteral("diff-closures") << from << to;
+    }
+    return s;
+}
+
+QVector<CommandRunner::Step> previewRebuild(const QString &root, const QString &host,
+    bool isFlake, const QStringList &extraArgs, const QString &outDir)
+{
+    CommandRunner::Step build = rebuild(RebuildAction::Build, root, host, isFlake, extraArgs);
+    build.label = QStringLiteral("build %1 without activating it").arg(host.isEmpty() ? root : host);
+    build.workDir = outDir;
+    return { build, diffClosures(QLatin1String(kCurrentSystem), outDir + QStringLiteral("/result")) };
+}
+
+namespace {
+
+/// A linter step: the installed binary, or `nix run nixpkgs#<tool>` without one.
+CommandRunner::Step linter(const QString &tool, const QStringList &args, const QString &root)
+{
+    CommandRunner::Step s;
+    s.label = tool;
+    if (!QStandardPaths::findExecutable(tool).isEmpty()) {
+        s.program = tool;
+    } else {
+        s.program = QStringLiteral("nix");
+        s.args << QStringLiteral("--extra-experimental-features")
+               << QStringLiteral("nix-command flakes") << QStringLiteral("run")
+               << QStringLiteral("nixpkgs#%1").arg(tool) << QStringLiteral("--");
+    }
+    s.args << args;
+    s.workDir = root;
+    s.continueOnError = true;
+    return s;
+}
+
+} // namespace
+
+QVector<CommandRunner::Step> checkConfiguration(const QString &root, bool isFlake,
+    const QVector<QPair<QString, QString>> &hosts, const QStringList &nixFiles)
+{
+    QVector<CommandRunner::Step> steps;
+    for (const auto &host : hosts) {
+        CommandRunner::Step s;
+        s.label = QStringLiteral("eval %1").arg(host.first);
+        s.workDir = root;
+        s.continueOnError = true;
+        if (isFlake) {
+            s.program = QStringLiteral("nix");
+            s.args << QStringLiteral("--extra-experimental-features")
+                   << QStringLiteral("nix-command flakes") << QStringLiteral("eval")
+                   << QStringLiteral("--raw")
+                   << QStringLiteral("%1#nixosConfigurations.\"%2\".config.system.build.toplevel.drvPath")
+                          .arg(root, host.first);
+        } else {
+            s.program = QStringLiteral("nix-instantiate");
+            s.args << QStringLiteral("<nixpkgs/nixos>") << QStringLiteral("-A")
+                   << QStringLiteral("system") << QStringLiteral("-I")
+                   << QStringLiteral("nixos-config=%1").arg(host.second);
+        }
+        steps << s;
+    }
+    steps << linter(QStringLiteral("statix"),
+        { QStringLiteral("check"), QStringLiteral("--format"), QStringLiteral("errfmt"), root },
+        root);
+    steps << linter(QStringLiteral("deadnix"),
+        { QStringLiteral("--output-format"), QStringLiteral("json"), root }, root);
+    if (!nixFiles.isEmpty())
+        steps << linter(QStringLiteral("nixfmt"), QStringList{ QStringLiteral("--check") } + nixFiles,
+            root);
+    return steps;
+}
+
+QVector<CheckIssue> parseCheckOutput(const QString &tool, const QString &output,
+    const QString &root)
+{
+    QVector<CheckIssue> out;
+    const QDir rootDir(root);
+
+    // Flakes are evaluated from a copy in the store; map that copy back.
+    static const QRegularExpression storeSource(QStringLiteral("^/nix/store/[^/]+-source/"));
+    auto localPath = [&](QString path) -> QString {
+        path = path.trimmed();
+        if (path.startsWith(QLatin1String("/nix/store/")))
+            path = rootDir.absoluteFilePath(path.remove(storeSource));
+        else if (QFileInfo(path).isRelative())
+            path = rootDir.absoluteFilePath(path);
+        path = QDir::cleanPath(path);
+        // nixpkgs is a "-source" copy too; only files that exist here count.
+        return QFileInfo::exists(path) && path.startsWith(QDir::cleanPath(root)) ? path : QString();
+    };
+
+    const QStringList lines = output.split(QLatin1Char('\n'));
+
+    if (tool == QLatin1String("statix")) {
+        // errfmt: <file>><line>:<col>:<severity>:<code>:<message>
+        static const QRegularExpression re(
+            QStringLiteral(R"(^(.+\.nix)>(\d+):(\d+):(\w):(\d+):(.*)$)"));
+        for (const QString &line : lines) {
+            const auto m = re.match(line.trimmed());
+            if (!m.hasMatch())
+                continue;
+            CheckIssue i;
+            i.tool = tool;
+            i.file = localPath(m.captured(1));
+            i.line = m.captured(2).toInt();
+            i.column = m.captured(3).toInt();
+            i.severity = m.captured(4) == QLatin1String("E") ? CheckIssue::Error : CheckIssue::Warning;
+            i.message = m.captured(6).trimmed();
+            out << i;
+        }
+    } else if (tool == QLatin1String("deadnix")) {
+        // One JSON object per file: { "file": …, "results": [ { line, column, message } ] }
+        for (const QString &line : lines) {
+            const QJsonObject o = QJsonDocument::fromJson(line.toUtf8()).object();
+            const QString file = localPath(o.value(QStringLiteral("file")).toString());
+            for (const QJsonValue &r : o.value(QStringLiteral("results")).toArray()) {
+                const QJsonObject ro = r.toObject();
+                CheckIssue i;
+                i.tool = tool;
+                i.file = file;
+                i.line = ro.value(QStringLiteral("line")).toInt();
+                i.column = ro.value(QStringLiteral("column")).toInt();
+                i.severity = CheckIssue::Warning;
+                i.message = ro.value(QStringLiteral("message")).toString();
+                out << i;
+            }
+        }
+    } else if (tool == QLatin1String("nixfmt")) {
+        static const QRegularExpression re(QStringLiteral(R"((\S+\.nix)\S*\s.*not formatted)"));
+        for (const QString &line : lines) {
+            const auto m = re.match(line);
+            if (!m.hasMatch())
+                continue;
+            CheckIssue i;
+            i.tool = tool;
+            i.file = localPath(m.captured(1));
+            i.severity = CheckIssue::Style;
+            i.message = QObject::tr("Not formatted the way nixfmt would format it");
+            out << i;
+        }
+    } else {
+        // Evaluation: one error per run. Its message is the last "error:" line,
+        // its place the last "at <file>:<line>:<col>:" that is one of ours.
+        static const QRegularExpression at(QStringLiteral(R"(^\s*at (/\S+?):(\d+):(\d+):)"));
+        static const QRegularExpression quotedPath(QStringLiteral("(/nix/store/[^'`\\s]+\\.nix)"));
+        CheckIssue error;
+        error.tool = tool;
+        error.severity = CheckIssue::Error;
+        bool failed = false;
+        for (const QString &raw : lines) {
+            const QString line = raw.trimmed();
+            const auto m = at.match(raw);
+            if (m.hasMatch()) {
+                const QString file = localPath(m.captured(1));
+                if (!file.isEmpty()) {
+                    error.file = file;
+                    error.line = m.captured(2).toInt();
+                    error.column = m.captured(3).toInt();
+                }
+            } else if (line.startsWith(QLatin1String("error:"))) {
+                const QString text = line.mid(6).trimmed();
+                if (!text.isEmpty())
+                    error.message = text;
+                failed = true;
+            } else if (line.startsWith(QLatin1String("evaluation warning:"))
+                || line.startsWith(QLatin1String("trace: warning:"))) {
+                CheckIssue w;
+                w.tool = tool;
+                w.severity = CheckIssue::Warning;
+                w.message = line.section(QLatin1Char(':'), line.startsWith(QLatin1Char('t')) ? 2 : 1)
+                                .trimmed();
+                const auto pm = quotedPath.match(line);
+                if (pm.hasMatch())
+                    w.file = localPath(pm.captured(1));
+                out << w;
+            }
+        }
+        if (failed) {
+            if (error.message.isEmpty())
+                error.message = QObject::tr("Evaluation failed — see the command output.");
+            out << error;
+        }
+    }
+    return out;
 }
 
 namespace {
