@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 #include <QSysInfo>
 
+#include <time.h>
 #include <unistd.h>
 
 namespace nixm {
@@ -313,6 +314,86 @@ QVector<ServiceUnit> parseSystemctlUnits(const QString &text)
     return out;
 }
 
+QStringList systemctlShowArgs(const QStringList &units)
+{
+    return QStringList{ QStringLiteral("show"), QStringLiteral("--no-pager"),
+               QStringLiteral("--property=Id,Description,LoadState,ActiveState,SubState,"
+                              "UnitFileState,Result,FragmentPath,ActiveEnterTimestampMonotonic,"
+                              "InactiveEnterTimestampMonotonic,MainPID,MemoryCurrent,"
+                              "CPUUsageNSec,TasksCurrent,NRestarts,CanReload") }
+        + units;
+}
+
+QVector<ServiceDetails> parseSystemctlShow(const QString &text)
+{
+    QVector<ServiceDetails> out;
+    ServiceDetails d;
+    // Unset counters read "[not set]" or UINT64_MAX, both of which fail to
+    // convert and come out as -1.
+    auto number = [](const QString &v) {
+        bool ok = false;
+        const qint64 n = v.toLongLong(&ok);
+        return ok ? n : qint64(-1);
+    };
+    auto flush = [&] {
+        if (!d.unit.isEmpty())
+            out << d;
+        d = ServiceDetails();
+    };
+    for (const QString &line : text.split(QLatin1Char('\n'))) {
+        if (line.trimmed().isEmpty()) {
+            flush();
+            continue;
+        }
+        const int eq = line.indexOf(QLatin1Char('='));
+        if (eq < 0)
+            continue;
+        const QString key = line.left(eq);
+        const QString value = line.mid(eq + 1);
+        if (key == QLatin1String("Id"))
+            d.unit = value;
+        else if (key == QLatin1String("Description"))
+            d.description = value;
+        else if (key == QLatin1String("LoadState"))
+            d.load = value;
+        else if (key == QLatin1String("ActiveState"))
+            d.active = value;
+        else if (key == QLatin1String("SubState"))
+            d.sub = value;
+        else if (key == QLatin1String("UnitFileState"))
+            d.unitFileState = value;
+        else if (key == QLatin1String("Result"))
+            d.result = value;
+        else if (key == QLatin1String("FragmentPath"))
+            d.fragmentPath = value;
+        else if (key == QLatin1String("ActiveEnterTimestampMonotonic"))
+            d.activeSinceUs = qMax<qint64>(0, number(value));
+        else if (key == QLatin1String("InactiveEnterTimestampMonotonic"))
+            d.inactiveSinceUs = qMax<qint64>(0, number(value));
+        else if (key == QLatin1String("MainPID"))
+            d.mainPid = qMax<qint64>(0, number(value));
+        else if (key == QLatin1String("MemoryCurrent"))
+            d.memoryBytes = number(value);
+        else if (key == QLatin1String("CPUUsageNSec"))
+            d.cpuNs = number(value);
+        else if (key == QLatin1String("TasksCurrent"))
+            d.tasks = number(value);
+        else if (key == QLatin1String("NRestarts"))
+            d.restarts = int(qMax<qint64>(0, number(value)));
+        else if (key == QLatin1String("CanReload"))
+            d.canReload = value == QLatin1String("yes");
+    }
+    flush();
+    return out;
+}
+
+qint64 monotonicNowUs()
+{
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return qint64(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+}
+
 // ── This machine ─────────────────────────────────────────────────────────────
 
 MachineInfo readMachineInfo()
@@ -350,7 +431,9 @@ QString formatDuration(double seconds)
         return QStringLiteral("%1 d %2 h").arg(days).arg(hours);
     if (hours > 0)
         return QStringLiteral("%1 h %2 min").arg(hours).arg(minutes % 60);
-    return QStringLiteral("%1 min").arg(minutes);
+    if (minutes > 0)
+        return QStringLiteral("%1 min").arg(minutes);
+    return QStringLiteral("%1 s").arg(qint64(seconds));
 }
 
 } // namespace SystemMonitor

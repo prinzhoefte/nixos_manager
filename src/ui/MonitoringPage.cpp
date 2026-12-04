@@ -359,6 +359,10 @@ MonitoringPage::MonitoringPage(const AppContext &ctx, QWidget *parent)
     m_upTile.trend->setFormatter(rate);
     addTile(m_upTile);
     m_servicesTile = makeTile(tr("Services"), false);
+    m_servicesTile.detail->setTextFormat(Qt::RichText);
+    m_servicesTile.detail->setEnabled(true);
+    connect(m_servicesTile.detail, &QLabel::linkActivated, this,
+        &MonitoringPage::servicesRequested);
     addTile(m_servicesTile);
 
     // ── Cores and sensors ────────────────────────────────────────────────────
@@ -416,7 +420,6 @@ MonitoringPage::MonitoringPage(const AppContext &ctx, QWidget *parent)
     lower->addWidget(procBox, 1);
     layout->addLayout(lower);
 
-    layout->addWidget(buildServicesGroup());
     layout->addStretch(1);
 
     scroll->setWidget(content);
@@ -428,13 +431,6 @@ MonitoringPage::MonitoringPage(const AppContext &ctx, QWidget *parent)
     m_slowTimer = new QTimer(this);
     m_slowTimer->setInterval(kSlowMs);
     connect(m_slowTimer, &QTimer::timeout, this, &MonitoringPage::sampleSlow);
-
-    connect(m_ctx.runner, &CommandRunner::batchFinished, this, [this] {
-        if (m_refreshServicesAfterRun) {
-            m_refreshServicesAfterRun = false;
-            sampleSlow();
-        }
-    });
 }
 
 MonitoringPage::Tile MonitoringPage::makeTile(const QString &label, bool withTrend)
@@ -476,74 +472,6 @@ void MonitoringPage::addTile(const Tile &tile)
     ++m_tileCount;
 }
 
-QWidget *MonitoringPage::buildServicesGroup()
-{
-    auto *group = new QGroupBox(tr("System services"), this);
-    auto *layout = new QVBoxLayout(group);
-
-    auto *top = new QHBoxLayout;
-    m_serviceFilter = new QLineEdit(group);
-    m_serviceFilter->setPlaceholderText(tr("Filter services…"));
-    m_serviceFilter->setClearButtonEnabled(true);
-    connect(m_serviceFilter, &QLineEdit::textChanged, this, &MonitoringPage::applyServiceFilter);
-    top->addWidget(m_serviceFilter, 1);
-    m_serviceState = new QComboBox(group);
-    m_serviceState->addItems({ tr("All services"), tr("Running"), tr("Failed"), tr("Not running") });
-    connect(m_serviceState, &QComboBox::currentIndexChanged, this,
-        &MonitoringPage::applyServiceFilter);
-    top->addWidget(m_serviceState);
-    m_serviceSummary = new QLabel(group);
-    m_serviceSummary->setTextFormat(Qt::RichText);
-    top->addWidget(m_serviceSummary);
-    layout->addLayout(top);
-
-    m_services = new QTableWidget(0, 3, group);
-    m_services->setHorizontalHeaderLabels({ tr("Service"), tr("State"), tr("Description") });
-    m_services->verticalHeader()->setVisible(false);
-    m_services->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_services->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_services->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_services->setAlternatingRowColors(true);
-    m_services->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_services->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_services->horizontalHeader()->setStretchLastSection(true);
-    m_services->setMinimumHeight(320);
-    connect(m_services, &QTableWidget::itemSelectionChanged, this, [this] {
-        const bool any = !selectedService().isEmpty();
-        for (QPushButton *b : { m_start, m_stop, m_restart, m_log })
-            b->setEnabled(any);
-    });
-    connect(m_services, &QTableWidget::itemDoubleClicked, this, &MonitoringPage::showServiceLog);
-    layout->addWidget(m_services);
-
-    auto *buttons = new QHBoxLayout;
-    m_start = new QPushButton(tr("Start"), group);
-    m_stop = new QPushButton(tr("Stop"), group);
-    m_stop->setProperty("danger", true);
-    m_restart = new QPushButton(tr("Restart"), group);
-    m_log = new QPushButton(tr("Show log"), group);
-    connect(m_start, &QPushButton::clicked, this, [this] { runServiceAction(QStringLiteral("start")); });
-    connect(m_stop, &QPushButton::clicked, this, [this] { runServiceAction(QStringLiteral("stop")); });
-    connect(m_restart, &QPushButton::clicked, this,
-        [this] { runServiceAction(QStringLiteral("restart")); });
-    connect(m_log, &QPushButton::clicked, this, &MonitoringPage::showServiceLog);
-    for (QPushButton *b : { m_start, m_stop, m_restart, m_log }) {
-        b->setEnabled(false);
-        buttons->addWidget(b);
-    }
-    buttons->addStretch(1);
-    auto *note = mutedLabel(tr("Enabling a service for good belongs in the configuration "
-                               "(services.<name>.enable); these actions last until the next boot "
-                               "or rebuild."),
-        group);
-    note->setWordWrap(true);
-    buttons->addWidget(note, 2);
-    layout->addLayout(buttons);
-
-    applyTheme();
-    return group;
-}
-
 void MonitoringPage::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
@@ -560,26 +488,6 @@ void MonitoringPage::hideEvent(QHideEvent *event)
     QWidget::hideEvent(event);
     m_fastTimer->stop();
     m_slowTimer->stop();
-}
-
-void MonitoringPage::runAsync(const QString &program, const QStringList &args,
-    std::function<void(const QString &)> done)
-{
-    auto *proc = new QProcess(this);
-    auto env = QProcessEnvironment::systemEnvironment();
-    env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
-    proc->setProcessEnvironment(env);
-    connect(proc, &QProcess::finished, this, [proc, done] {
-        done(QString::fromUtf8(proc->readAllStandardOutput()));
-        proc->deleteLater();
-    });
-    connect(proc, &QProcess::errorOccurred, this, [proc, done](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart) {
-            done(QString());
-            proc->deleteLater();
-        }
-    });
-    proc->start(program, args);
 }
 
 // ── Sampling ─────────────────────────────────────────────────────────────────
@@ -661,7 +569,7 @@ void MonitoringPage::sampleFast()
     updateGpus(readSysfsGpus());
     if (!m_nvidiaSmi.isEmpty() && !m_nvidiaBusy) {
         m_nvidiaBusy = true;
-        runAsync(m_nvidiaSmi, nvidiaSmiArgs(), [this](const QString &out) {
+        CommandRunner::captureAsync(this, m_nvidiaSmi, nvidiaSmiArgs(), [this](const QString &out) {
             m_nvidiaBusy = false;
             updateGpus(parseNvidiaSmi(out));
         });
@@ -778,7 +686,7 @@ void MonitoringPage::sampleSlow()
     updateDrives();
     if (!m_servicesBusy) {
         m_servicesBusy = true;
-        runAsync(QStringLiteral("systemctl"), SystemMonitor::systemctlListArgs(),
+        CommandRunner::captureAsync(this, QStringLiteral("systemctl"), SystemMonitor::systemctlListArgs(),
             [this](const QString &out) {
                 m_servicesBusy = false;
                 updateServices(out);
@@ -820,146 +728,34 @@ void MonitoringPage::updateDrives()
 void MonitoringPage::updateServices(const QString &systemctlOutput)
 {
     const ThemeColors &c = Theme::colors();
-    m_units.clear();
-    for (const auto &u : SystemMonitor::parseSystemctlUnits(systemctlOutput))
-        if (u.load != QLatin1String("not-found"))   // referenced but not installed: noise
-            m_units << u;
-
-    int running = 0, failed = 0;
-    for (const auto &u : std::as_const(m_units)) {
+    int total = 0, running = 0, failed = 0;
+    for (const auto &u : SystemMonitor::parseSystemctlUnits(systemctlOutput)) {
+        if (u.load == QLatin1String("not-found"))   // referenced but not installed: noise
+            continue;
+        ++total;
         running += u.sub == QLatin1String("running");
         failed += u.active == QLatin1String("failed");
     }
-    if (m_units.isEmpty()) {
+    if (total == 0) {
         m_servicesTile.value->setText(QStringLiteral("—"));
         m_servicesTile.detail->setText(tr("systemctl is not available."));
-        m_serviceSummary->clear();
-    } else {
-        // Status: colour plus words, never colour alone.
-        m_servicesTile.value->setText(failed > 0
-                ? QStringLiteral("<span style='color:%1;'>&#9679;</span> %2")
-                      .arg(c.danger.name(), tr("%n failed", nullptr, failed))
-                : QStringLiteral("<span style='color:%1;'>&#9679;</span> %2")
-                      .arg(c.success.name(), tr("all fine")));
-        m_servicesTile.detail->setText(tr("%1 running of %n service(s)", nullptr,
-            int(m_units.size())).arg(running));
-        m_serviceSummary->setText(tr("%1 running · %2").arg(running).arg(failed > 0
-                ? QStringLiteral("<span style='color:%1;font-weight:700;'>%2</span>")
-                      .arg(c.danger.name(), tr("%n failed", nullptr, failed))
-                : tr("none failed")));
-    }
-    applyServiceFilter();
-}
-
-void MonitoringPage::applyServiceFilter()
-{
-    const ThemeColors &c = Theme::colors();
-    const QString keep = selectedService();
-    const QString needle = m_serviceFilter->text().trimmed();
-    const int state = m_serviceState->currentIndex();
-
-    QVector<const SystemMonitor::ServiceUnit *> shown;
-    for (const auto &u : std::as_const(m_units)) {
-        const bool isRunning = u.sub == QLatin1String("running");
-        const bool isFailed = u.active == QLatin1String("failed");
-        if ((state == 1 && !isRunning) || (state == 2 && !isFailed)
-            || (state == 3 && (isRunning || isFailed)))
-            continue;
-        if (!needle.isEmpty() && !u.unit.contains(needle, Qt::CaseInsensitive)
-            && !u.description.contains(needle, Qt::CaseInsensitive))
-            continue;
-        shown << &u;
-    }
-    // Failed first, then running, then the rest; alphabetical within each.
-    auto rank = [](const SystemMonitor::ServiceUnit *u) {
-        return u->active == QLatin1String("failed") ? 0 : u->sub == QLatin1String("running") ? 1 : 2;
-    };
-    std::stable_sort(shown.begin(), shown.end(), [&](auto *a, auto *b) {
-        return rank(a) != rank(b) ? rank(a) < rank(b) : a->unit < b->unit;
-    });
-
-    m_services->setRowCount(int(shown.size()));
-    int reselect = -1;
-    for (int row = 0; row < shown.size(); ++row) {
-        const auto *u = shown.at(row);
-        auto *name = new QTableWidgetItem(u->unit);
-        auto *stateItem = new QTableWidgetItem(
-            u->active == u->sub ? u->active : QStringLiteral("%1 (%2)").arg(u->active, u->sub));
-        QColor dot = c.textMuted;
-        if (u->active == QLatin1String("failed"))
-            dot = c.danger;
-        else if (u->sub == QLatin1String("running"))
-            dot = c.success;
-        else if (u->active == QLatin1String("activating") || u->active == QLatin1String("deactivating")
-            || u->active == QLatin1String("reloading"))
-            dot = c.amber;
-        stateItem->setIcon(Theme::dot(dot));
-        if (u->active == QLatin1String("failed"))
-            stateItem->setForeground(c.danger);
-        m_services->setItem(row, 0, name);
-        m_services->setItem(row, 1, stateItem);
-        m_services->setItem(row, 2, new QTableWidgetItem(u->description));
-        if (u->unit == keep)
-            reselect = row;
-    }
-    if (reselect >= 0)
-        m_services->selectRow(reselect);
-}
-
-QString MonitoringPage::selectedService() const
-{
-    const auto rows = m_services->selectionModel()->selectedRows();
-    if (rows.isEmpty())
-        return {};
-    auto *item = m_services->item(rows.first().row(), 0);
-    return item ? item->text() : QString();
-}
-
-void MonitoringPage::runServiceAction(const QString &verb)
-{
-    const QString unit = selectedService();
-    if (unit.isEmpty())
         return;
-    CommandRunner::Step step;
-    step.label = QStringLiteral("%1 %2").arg(verb, unit);
-    step.program = QStringLiteral("systemctl");
-    step.args << verb << unit;
-    step.privilege = CommandRunner::AsRoot;
-
-    const auto answer = QMessageBox::question(this, tr("Service"),
-        tr("Run this now?\n\n%1").arg(m_ctx.runner->commandLine(step)),
-        QMessageBox::Yes | QMessageBox::No, verb == QLatin1String("stop") ? QMessageBox::No
-                                                                          : QMessageBox::Yes);
-    if (answer != QMessageBox::Yes)
-        return;
-    if (m_ctx.runner->run(step))
-        m_refreshServicesAfterRun = true;
-}
-
-void MonitoringPage::showServiceLog()
-{
-    const QString unit = selectedService();
-    if (unit.isEmpty())
-        return;
-    CommandRunner::Step step;
-    step.label = QStringLiteral("log of %1").arg(unit);
-    step.program = QStringLiteral("journalctl");
-    step.args << QStringLiteral("--unit") << unit << QStringLiteral("--lines")
-              << QStringLiteral("200") << QStringLiteral("--no-pager");
-    if (!m_ctx.runner->run(step))
-        emit statusMessage(tr("Another command is still running."));
+    }
+    // Status: colour plus words, never colour alone.
+    m_servicesTile.value->setText(QStringLiteral("<span style='color:%1;'>&#9679;</span> %2")
+            .arg(failed > 0 ? c.danger.name() : c.success.name(),
+                failed > 0 ? tr("%n failed", nullptr, failed) : tr("all fine")));
+    m_servicesTile.detail->setText(
+        tr("%1 running of %n service(s) · <a href='services' style='color:%2;'>manage</a>",
+            nullptr, total)
+            .arg(running)
+            .arg(c.brand.name()));
 }
 
 void MonitoringPage::applyTheme()
 {
-    m_start->setIcon(Theme::icon(QStringLiteral("run")));
-    m_stop->setIcon(Theme::icon(QStringLiteral("stop")));
-    m_restart->setIcon(Theme::icon(QStringLiteral("reload")));
-    m_log->setIcon(Theme::icon(QStringLiteral("history")));
-    if (isVisible()) {
+    if (isVisible())
         sampleFast();
-        applyServiceFilter();
-    }
 }
 
 } // namespace nixm

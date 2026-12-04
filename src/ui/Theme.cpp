@@ -1,5 +1,7 @@
 #include "Theme.h"
 
+#include <cmath>
+
 #include <QApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -386,6 +388,14 @@ void paintIcon(QPainter *p, const QString &name, const QColor &colour, int size)
         // A pulse trace.
         p->drawPolyline(QPolygonF({ QPointF(2.5, 12.5), QPointF(7, 12.5), QPointF(9.5, 6),
             QPointF(13.5, 18.5), QPointF(16, 12.5), QPointF(21.5, 12.5) }));
+    } else if (name == QLatin1String("services")) {
+        // A cog: a hub with eight teeth.
+        p->drawEllipse(QPointF(12, 12), 4.2, 4.2);
+        for (int i = 0; i < 8; ++i) {
+            const double a = i * M_PI / 4;
+            p->drawLine(QPointF(12 + 6.6 * std::cos(a), 12 + 6.6 * std::sin(a)),
+                QPointF(12 + 9.2 * std::cos(a), 12 + 9.2 * std::sin(a)));
+        }
     } else if (name == QLatin1String("stop")) {
         p->drawRoundedRect(QRectF(6.5, 6.5, 11, 11), 1.5, 1.5);
     } else if (name == QLatin1String("theme")) {

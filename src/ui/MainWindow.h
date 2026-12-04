@@ -18,6 +18,7 @@ class HostsPage;
 class LogPane;
 class ModulesPage;
 class MonitoringPage;
+class ServicesPage;
 class OptionsPage;
 class PackagesPage;
 class SystemPage;
@@ -75,6 +76,7 @@ private:
     EditorPage *m_editor = nullptr;
     SystemPage *m_system = nullptr;
     MonitoringPage *m_monitoring = nullptr;
+    ServicesPage *m_services = nullptr;
 
     QDockWidget *m_logDock = nullptr;
     LogPane *m_log = nullptr;

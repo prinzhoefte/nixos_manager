@@ -98,6 +98,32 @@ struct ServiceUnit {
 QVector<ServiceUnit> parseSystemctlUnits(const QString &text);
 QStringList systemctlListArgs();
 
+/// Everything the Services tab shows about one unit, from `systemctl show`.
+struct ServiceDetails {
+    QString unit;
+    QString description;
+    QString load;
+    QString active;
+    QString sub;
+    QString unitFileState;          ///< enabled, disabled, static, linked, …
+    QString result;                 ///< success, exit-code, signal, …
+    QString fragmentPath;           ///< the unit file
+    qint64 activeSinceUs = 0;       ///< CLOCK_MONOTONIC µs, 0 when never active
+    qint64 inactiveSinceUs = 0;
+    qint64 mainPid = 0;
+    qint64 memoryBytes = -1;        ///< -1 when not accounted
+    qint64 cpuNs = -1;
+    qint64 tasks = -1;
+    int restarts = 0;
+    bool canReload = false;
+};
+/// Properties systemctlShowArgs asks for, in the key=value blocks
+/// `systemctl show` prints one per unit, separated by a blank line.
+QVector<ServiceDetails> parseSystemctlShow(const QString &text);
+QStringList systemctlShowArgs(const QStringList &units);
+/// CLOCK_MONOTONIC now, the clock systemd's *TimestampMonotonic values use.
+qint64 monotonicNowUs();
+
 // ── This machine ─────────────────────────────────────────────────────────────
 struct MachineInfo {
     QString hostName;

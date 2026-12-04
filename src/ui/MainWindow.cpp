@@ -8,6 +8,7 @@
 #include "LogPane.h"
 #include "ModulesPage.h"
 #include "MonitoringPage.h"
+#include "ServicesPage.h"
 #include "OptionsPage.h"
 #include "PackagesPage.h"
 #include "SystemPage.h"
@@ -119,6 +120,7 @@ void MainWindow::buildUi()
     m_git = new GitPage(m_ctx, this);
     m_system = new SystemPage(m_ctx, this);
     m_monitoring = new MonitoringPage(m_ctx, this);
+    m_services = new ServicesPage(m_ctx, this);
 
     m_tabs->addTab(m_hosts, Theme::icon(QStringLiteral("host")), tr("&Hosts"));
     m_tabs->addTab(m_modules, Theme::icon(QStringLiteral("module")), tr("&Modules"));
@@ -128,6 +130,7 @@ void MainWindow::buildUi()
     m_tabs->addTab(m_git, Theme::icon(QStringLiteral("branch")), tr("&Git"));
     m_tabs->addTab(m_system, Theme::icon(QStringLiteral("system")), tr("&System"));
     m_tabs->addTab(m_monitoring, Theme::icon(QStringLiteral("monitor")), tr("Moni&toring"));
+    m_tabs->addTab(m_services, Theme::icon(QStringLiteral("services")), tr("Servi&ces"));
     m_tabs->setIconSize(QSize(16, 16));
 
     // Ctrl+1 … Ctrl+7 jump straight to a page; the tooltip says so.
@@ -184,6 +187,11 @@ void MainWindow::buildUi()
     connect(m_packages, &PackagesPage::openFileRequested, this, openInEditor);
     connect(m_options, &OptionsPage::openFileRequested, this, openInEditor);
     connect(m_git, &GitPage::openFileRequested, this, openInEditor);
+    connect(m_services, &ServicesPage::openFileRequested, this,
+        [this](const QString &path, int line) {
+            m_editor->openFile(path, line);
+            m_tabs->setCurrentWidget(m_editor);
+        });
     connect(m_system, &SystemPage::openFileRequested, this,
         [this](const QString &path, int line) {
             m_editor->openFile(path, line);
@@ -229,6 +237,9 @@ void MainWindow::buildUi()
     connect(m_editor, &EditorPage::statusMessage, this, showStatus);
     connect(m_system, &SystemPage::statusMessage, this, showStatus);
     connect(m_monitoring, &MonitoringPage::statusMessage, this, showStatus);
+    connect(m_services, &ServicesPage::statusMessage, this, showStatus);
+    connect(m_monitoring, &MonitoringPage::servicesRequested, this,
+        [this] { m_tabs->setCurrentWidget(m_services); });
 
     connect(m_hosts, &HostsPage::rebuildRequested, this, [this](const QString &host) {
         m_system->startRebuildFor(host);
@@ -367,7 +378,7 @@ void MainWindow::restyle()
     // rebuilt when the palette changes.
     m_header->applyTheme();
     const char *tabIcons[] = { "host", "module", "package", "options", "editor", "branch",
-        "system", "monitor" };
+        "system", "monitor", "services" };
     for (int i = 0; i < m_tabs->count(); ++i)
         m_tabs->setTabIcon(i, Theme::icon(QLatin1String(tabIcons[i])));
     QApplication::setWindowIcon(Theme::logo());
@@ -380,6 +391,7 @@ void MainWindow::restyle()
     m_git->applyTheme();
     m_system->applyTheme();
     m_monitoring->applyTheme();
+    m_services->applyTheme();
     m_log->applyTheme();
 
     refreshAll();

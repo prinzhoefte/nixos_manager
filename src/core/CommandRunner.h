@@ -61,6 +61,12 @@ public:
     static QString captureOutput(const QString &program, const QStringList &args,
         const QString &workDir = QString(), int timeoutMs = 20000, int *exitCode = nullptr);
 
+    /// Runs a read-only command without blocking and hands its stdout to
+    /// `done`, or an empty string if it could not start. `context` owns the
+    /// process, so it dies with the widget that asked.
+    static void captureAsync(QObject *context, const QString &program, const QStringList &args,
+        std::function<void(const QString &)> done);
+
 signals:
     void output(const QString &text);
     void stepStarted(const QString &label, const QString &commandLine);

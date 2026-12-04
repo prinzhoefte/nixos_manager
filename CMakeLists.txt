@@ -84,6 +84,8 @@ if(NIXOS_MANAGER_BUILD_GUI)
         src/ui/SystemPage.h
         src/ui/MonitoringPage.cpp
         src/ui/MonitoringPage.h
+        src/ui/ServicesPage.cpp
+        src/ui/ServicesPage.h
     )
     # The brand mark is shipped as artwork and rendered at runtime, rather than
     # being reimplemented in painting code. Drop a replacement at

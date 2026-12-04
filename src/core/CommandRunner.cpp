@@ -290,4 +290,24 @@ QString CommandRunner::captureOutput(const QString &program, const QStringList &
     return QString::fromUtf8(p.readAll());
 }
 
+void CommandRunner::captureAsync(QObject *context, const QString &program,
+    const QStringList &args, std::function<void(const QString &)> done)
+{
+    auto *proc = new QProcess(context);
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    proc->setProcessEnvironment(env);
+    QObject::connect(proc, &QProcess::finished, context, [proc, done] {
+        done(QString::fromUtf8(proc->readAllStandardOutput()));
+        proc->deleteLater();
+    });
+    QObject::connect(proc, &QProcess::errorOccurred, context, [proc, done](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+            done(QString());
+            proc->deleteLater();
+        }
+    });
+    proc->start(program, args);
+}
+
 } // namespace nixm

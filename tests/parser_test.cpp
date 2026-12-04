@@ -1002,6 +1002,24 @@ static void testSystemMonitorParsers()
     CHECK_EQ(units.at(1).active, QStringLiteral("failed"));
     CHECK_EQ(units.at(2).load, QStringLiteral("not-found"));
 
+    const auto shown = parseSystemctlShow(QStringLiteral(
+        "Id=nginx.service\nDescription=Nginx Web Server\nLoadState=loaded\nActiveState=active\n"
+        "SubState=running\nUnitFileState=enabled\nActiveEnterTimestampMonotonic=5000000\n"
+        "MainPID=812\nMemoryCurrent=18446744073709551615\nCPUUsageNSec=1500000000\n"
+        "NRestarts=2\nCanReload=yes\n\n"
+        "Id=backup.service\nActiveState=failed\nMemoryCurrent=[not set]\nMainPID=0\n"
+        "Description=Nightly backup with = in it\n"));
+    CHECK_EQ(shown.size(), qsizetype(2));
+    CHECK_EQ(shown.at(0).unit, QStringLiteral("nginx.service"));
+    CHECK_EQ(int(shown.at(0).activeSinceUs), 5000000);
+    CHECK_EQ(int(shown.at(0).mainPid), 812);
+    CHECK_EQ(int(shown.at(0).memoryBytes), -1);
+    CHECK_EQ(shown.at(0).restarts, 2);
+    CHECK(shown.at(0).canReload);
+    CHECK_EQ(shown.at(1).active, QStringLiteral("failed"));
+    CHECK_EQ(shown.at(1).description, QStringLiteral("Nightly backup with = in it"));
+    CHECK(monotonicNowUs() > 0);
+
     CHECK_EQ(formatDuration(42 * 60), QStringLiteral("42 min"));
     CHECK_EQ(formatDuration(3 * 86400 + 4 * 3600 + 59), QStringLiteral("3 d 4 h"));
 

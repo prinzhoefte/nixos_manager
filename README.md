@@ -189,8 +189,19 @@ Both use [nvd](https://git.sr.ht/~khumba/nvd) when it is installed and
 swap, network throughput and GPU load (NVIDIA through `nvidia-smi`, AMD and
 Intel through sysfs) as tiles with a three-minute trend; every CPU thread;
 temperatures and battery; drive usage per filesystem; the busiest processes by
-CPU or memory; and every systemd service, failed ones first, with *Start*,
-*Stop*, *Restart* and *Show log* (the last 200 journal lines). Sampling only runs
+CPU or memory; and how many services are running or failed, with a link to the
+Services tab. Sampling only runs while the tab is open.
+
+**Services** — every systemd service, system-wide or your own user services,
+failed ones first: its state, how long it has been up (or since when it has been
+stopped or failed), whether it starts at boot, and its memory. Selecting one
+shows its main PID, CPU time, tasks, restart count, unit file and why it
+failed, with *Start*, *Stop*, *Restart* and *Reload*; system services go
+through the usual password prompt, user services need none. Next to it is the
+unit's journal: the last 100 to 10,000 lines, all messages or only warnings or
+errors, this boot or all of them, and *Follow live* to watch new lines arrive.
+*Find in configuration* opens the `services.<name>` or `systemd.services.<name>`
+setting for the service in the Editor. The list refreshes every five seconds
 while the tab is open.
 
 Every privileged command is shown in full before it runs. Escalation uses
@@ -209,7 +220,7 @@ unsaved-changes marker, a module that is present but commented out, and the
 currently active system generation. Roughly the 70 / 20 / 10 blue / neutral /
 accent split the guide asks for.
 
-`Ctrl+1` … `Ctrl+8` jump between the tabs.
+`Ctrl+1` … `Ctrl+9` jump between the tabs.
 
 Both a light and a dark variant ship; the app follows your desktop on first
 start and *View ▸ Toggle light / dark theme* (`Ctrl+Shift+T`) switches, with the
@@ -422,7 +433,11 @@ live in `~/.config/nixos-manager/nixos-manager.conf`.
 - Deploying over SSH needs a login that does not prompt; the app has no
   terminal to type an SSH or remote sudo password into. *Preview changes*
   compares with the system running here, not on the deploy target.
-- The Monitoring tab shows the machine the app runs on, not deploy targets.
+- The Monitoring and Services tabs show the machine the app runs on, not
+  deploy targets. Starting or stopping a service lasts until the next boot or
+  rebuild; whether it runs at all belongs in the configuration.
+- *Find in configuration* matches the option by the unit's name, so a service
+  whose option is named differently (`sshd` is `services.openssh`) is not found.
 - Deleting a file rewrites the imports that point at it, but only where they are
   list entries. A path used inside a larger expression is reported and left for
   you; nothing tries to guess what the expression around it should become.
