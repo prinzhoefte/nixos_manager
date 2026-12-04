@@ -30,6 +30,8 @@ signals:
     void saveRequested();
     void reloadRequested();
     void themeToggleRequested();
+    /// The "N unsaved files" marker was clicked.
+    void reviewRequested();
 
 protected:
     void paintEvent(QPaintEvent *event) override;

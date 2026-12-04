@@ -19,7 +19,11 @@ CommandRunner::CommandRunner(QObject *parent)
     connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) {
             emit output(tr("!! failed to start: %1\n").arg(m_current.program));
-            finishBatch(false);
+            emit stepFinished(m_current.label, -1);
+            if (m_current.continueOnError && !m_cancelled)
+                startNext();
+            else
+                finishBatch(false);
         }
     });
 }
@@ -222,7 +226,7 @@ void CommandRunner::onFinished(int exitCode, QProcess::ExitStatus status)
     const int code = (status == QProcess::CrashExit) ? -1 : exitCode;
     emit stepFinished(m_current.label, code);
 
-    if (code != 0 || m_cancelled) {
+    if (m_cancelled || (code != 0 && !m_current.continueOnError)) {
         m_queue.clear();
         finishBatch(code == 0 && !m_cancelled);
         return;

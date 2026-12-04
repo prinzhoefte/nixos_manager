@@ -50,6 +50,8 @@ private:
     void addSelectedPackage();
     void reloadTargets();
     void reloadInstalled();
+    /// Puts a green dot on search results the configuration already has.
+    void markInstalledResults();
     void removeSelectedInstalled();
     void toggleSelectedInstalled();
     void applyInstalledFilter(const QString &text);
@@ -58,6 +60,8 @@ private:
     AppContext m_ctx;
     QVector<PackageResult> m_results;
     QVector<Target> m_targets;
+    /// Attribute → file, for packages the configuration already installs.
+    QHash<QString, QString> m_installedIn;
 
     QLineEdit *m_query = nullptr;
     QPushButton *m_searchButton = nullptr;

@@ -17,6 +17,7 @@ class GitPage;
 class HostsPage;
 class LogPane;
 class ModulesPage;
+class MonitoringPage;
 class OptionsPage;
 class PackagesPage;
 class SystemPage;
@@ -45,6 +46,12 @@ private:
 
     void chooseProject();
     bool saveAll();
+    /// Save from the user's own Save action: shows the review first unless
+    /// they turned that off.
+    void saveFromUser();
+    /// Lists every unsaved buffer with its diff against the file on disk.
+    /// Returns true when the user chose to save.
+    bool reviewChanges(bool beforeSave);
     void reloadProject();
     void showSettings();
     void showAbout();
@@ -67,6 +74,7 @@ private:
     GitPage *m_git = nullptr;
     EditorPage *m_editor = nullptr;
     SystemPage *m_system = nullptr;
+    MonitoringPage *m_monitoring = nullptr;
 
     QDockWidget *m_logDock = nullptr;
     LogPane *m_log = nullptr;

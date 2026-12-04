@@ -94,6 +94,10 @@ public:
             return 0;
         case SH_Menu_Scrollable:
             return 1;
+        case SH_UnderlineShortcut:
+            // Alt+letter still works; the underlines just stop cluttering
+            // every tab and menu title.
+            return 0;
         default:
             break;
         }
@@ -366,6 +370,24 @@ void paintIcon(QPainter *p, const QString &name, const QColor &colour, int size)
         p->drawPath(head);
         p->drawLine(QPointF(12, 7.5), QPointF(12, 12));
         p->drawLine(QPointF(12, 12), QPointF(15, 14));
+    } else if (name == QLatin1String("check")) {
+        QPainterPath tick;
+        tick.moveTo(4.5, 12.5);
+        tick.lineTo(9.5, 17.5);
+        tick.lineTo(19.5, 6.5);
+        p->drawPath(tick);
+    } else if (name == QLatin1String("compare")) {
+        // Two opposed arrows: this side against that side.
+        p->drawLine(QPointF(4, 8), QPointF(19, 8));
+        p->drawPolyline(QPolygonF({ QPointF(15.5, 4.5), QPointF(19, 8), QPointF(15.5, 11.5) }));
+        p->drawLine(QPointF(20, 16), QPointF(5, 16));
+        p->drawPolyline(QPolygonF({ QPointF(8.5, 12.5), QPointF(5, 16), QPointF(8.5, 19.5) }));
+    } else if (name == QLatin1String("monitor")) {
+        // A pulse trace.
+        p->drawPolyline(QPolygonF({ QPointF(2.5, 12.5), QPointF(7, 12.5), QPointF(9.5, 6),
+            QPointF(13.5, 18.5), QPointF(16, 12.5), QPointF(21.5, 12.5) }));
+    } else if (name == QLatin1String("stop")) {
+        p->drawRoundedRect(QRectF(6.5, 6.5, 11, 11), 1.5, 1.5);
     } else if (name == QLatin1String("theme")) {
         p->drawEllipse(QPointF(12, 12), 7.5, 7.5);
         QPainterPath half;
@@ -561,21 +583,27 @@ QGroupBox {
     background: %SURFACE%;
     border: 1px solid %LINE%;
     border-radius: 10px;
-    margin-top: 15px;
-    padding: 16px 14px 13px 14px;
+    margin-top: 0px;
+    padding: 36px 16px 14px 16px;
     font-weight: 700;
 }
+/* The heading sits inside the card rather than on its border. Qt ignores
+   font rules on ::title, so its size comes from the box's own font. */
 QGroupBox::title {
-    subcontrol-origin: margin;
+    subcontrol-origin: border;
     subcontrol-position: top left;
-    left: 13px;
-    top: 2px;
-    padding: 1px 7px;
-    color: %ACCENT%;
+    left: 16px;
+    top: 13px;
+    padding: 0px;
+    color: %BRAND%;
+    background: transparent;
+}
+
+/* Stat tiles on the Monitoring tab: a card without a heading. */
+QFrame[tile="true"] {
     background: %SURFACE%;
-    font-size: 10px;
-    font-weight: 800;
-    text-transform: uppercase;
+    border: 1px solid %LINE%;
+    border-radius: 10px;
 }
 
 /* ── Buttons ──────────────────────────────────────────────────────────── */

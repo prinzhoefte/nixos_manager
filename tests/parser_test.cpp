@@ -6,6 +6,7 @@
 #include "core/GitRepo.h"
 #include "core/RebuildProgress.h"
 #include "core/SystemOps.h"
+#include "core/SystemMonitor.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -949,6 +950,165 @@ static void testGit()
     CHECK_EQ(GitRepo::branches(dir).size(), qsizetype(1));
 }
 
+static void testSystemMonitorParsers()
+{
+    using namespace SystemMonitor;
+
+    const auto a = parseProcStat("cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 50 0 50 400 0 0 0 0\n"
+                                 "cpu1 50 0 50 400 0 0 0 0\nintr 1 2 3\n");
+    CHECK_EQ(a.size(), qsizetype(3));
+    const auto b = parseProcStat("cpu  150 0 150 900 0 0 0 0 0 0\n");
+    CHECK_EQ(int(cpuPercent(a.at(0), b.at(0))), 50);
+    CHECK_EQ(int(cpuPercent(b.at(0), b.at(0))), 0);
+
+    const auto mem = parseMeminfo("MemTotal:       16000 kB\nMemFree:  100 kB\n"
+                                  "MemAvailable:    4000 kB\nSwapTotal: 2000 kB\nSwapFree: 500 kB\n");
+    CHECK_EQ(int(mem.used() / 1024), 12000);
+    CHECK_EQ(int(mem.swapUsed() / 1024), 1500);
+
+    const auto net = parseNetDev(
+        "Inter-|   Receive |  Transmit\n face |bytes packets errs drop fifo frame compressed "
+        "multicast|bytes\n    lo: 999 1 0 0 0 0 0 0 999 1 0 0 0 0 0 0\n"
+        "  eth0: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n"
+        " wlan0: 5 1 0 0 0 0 0 0 7 1 0 0 0 0 0 0\n");
+    CHECK_EQ(int(net.rx), 1005);
+    CHECK_EQ(int(net.tx), 2007);
+
+    const auto gpus = parseNvidiaSmi(QStringLiteral(
+        "0, NVIDIA GeForce RTX 3070, 37, 1024, 8192, 54\n1, Tesla, [N/A], 10, 20, [N/A]\n"));
+    CHECK_EQ(gpus.size(), qsizetype(2));
+    CHECK_EQ(gpus.at(0).name, QStringLiteral("NVIDIA GeForce RTX 3070"));
+    CHECK_EQ(gpus.at(0).utilisation, 37);
+    CHECK_EQ(int(gpus.at(0).memTotal / (1024 * 1024)), 8192);
+    CHECK_EQ(gpus.at(1).utilisation, -1);
+    CHECK_EQ(gpus.at(1).temperature, -1);
+
+    ProcSample p;
+    CHECK(parsePidStat("42 (my (odd) proc) S 1 42 42 0 -1 4194560 100 0 0 0 30 12 0 0 20 0 1 0 "
+                       "100 123456 250 18446744073709551615",
+        &p, 4096));
+    CHECK_EQ(p.name, QStringLiteral("my (odd) proc"));
+    CHECK_EQ(int(p.ticks), 42);
+    CHECK_EQ(int(p.rssBytes), 250 * 4096);
+    CHECK(!parsePidStat("garbage", &p, 4096));
+
+    const auto units = parseSystemctlUnits(QStringLiteral(
+        "accounts-daemon.service loaded active running Accounts Service\n"
+        "● nginx.service loaded failed failed Nginx Web Server\n"
+        "home-manager-justin.service not-found inactive dead home-manager-justin.service\n"));
+    CHECK_EQ(units.size(), qsizetype(3));
+    CHECK_EQ(units.at(0).description, QStringLiteral("Accounts Service"));
+    CHECK_EQ(units.at(1).unit, QStringLiteral("nginx.service"));
+    CHECK_EQ(units.at(1).active, QStringLiteral("failed"));
+    CHECK_EQ(units.at(2).load, QStringLiteral("not-found"));
+
+    CHECK_EQ(formatDuration(42 * 60), QStringLiteral("42 min"));
+    CHECK_EQ(formatDuration(3 * 86400 + 4 * 3600 + 59), QStringLiteral("3 d 4 h"));
+
+    // Fake sysfs trees for the readers.
+    QTemporaryDir dir;
+    auto put = [&](const QString &rel, const QByteArray &data) {
+        QDir().mkpath(QFileInfo(dir.filePath(rel)).absolutePath());
+        QFile f(dir.filePath(rel));
+        f.open(QIODevice::WriteOnly);
+        f.write(data);
+    };
+    put(QStringLiteral("hwmon/hwmon0/name"), "coretemp\n");
+    put(QStringLiteral("hwmon/hwmon0/temp1_input"), "52000\n");
+    put(QStringLiteral("hwmon/hwmon0/temp1_label"), "Package id 0\n");
+    put(QStringLiteral("hwmon/hwmon0/temp1_crit"), "100000\n");
+    put(QStringLiteral("hwmon/hwmon0/temp2_input"), "50000\n");
+    put(QStringLiteral("hwmon/hwmon0/temp2_label"), "Core 0\n");
+    put(QStringLiteral("hwmon/hwmon1/name"), "nvme\n");
+    put(QStringLiteral("hwmon/hwmon1/temp1_input"), "38850\n");
+    const auto sensors = readTemperatures(dir.filePath(QStringLiteral("hwmon")));
+    CHECK_EQ(sensors.size(), qsizetype(2));
+    CHECK_EQ(sensors.at(0).label, QStringLiteral("coretemp · Package id 0"));
+    CHECK_EQ(int(sensors.at(0).critical), 100);
+    CHECK_EQ(sensors.at(1).label, QStringLiteral("nvme"));
+
+    put(QStringLiteral("drm/card1/device/vendor"), "0x1002\n");
+    put(QStringLiteral("drm/card1/device/gpu_busy_percent"), "12\n");
+    put(QStringLiteral("drm/card1/device/mem_info_vram_used"), "1048576\n");
+    put(QStringLiteral("drm/card1/device/mem_info_vram_total"), "8388608\n");
+    put(QStringLiteral("drm/card0/device/vendor"), "0x10de\n");
+    put(QStringLiteral("drm/card1-DP-1/status"), "connected\n");
+    const auto sysfsGpus = readSysfsGpus(dir.filePath(QStringLiteral("drm")));
+    CHECK_EQ(sysfsGpus.size(), qsizetype(1));
+    CHECK_EQ(sysfsGpus.at(0).utilisation, 12);
+    CHECK_EQ(int(sysfsGpus.at(0).memTotal), 8388608);
+}
+
+static void testChecksAndDeploy()
+{
+    QTemporaryDir dir;
+    const QString root = dir.path();
+    QDir().mkpath(root + QStringLiteral("/hosts/a"));
+    QFile f(root + QStringLiteral("/hosts/a/default.nix"));
+    f.open(QIODevice::WriteOnly);
+    f.write("{ }\n");
+    f.close();
+    const QString host = root + QStringLiteral("/hosts/a/default.nix");
+
+    // Evaluation errors point at the store copy of the flake; map it back, and
+    // ignore frames inside nixpkgs, which is a "-source" copy too.
+    const QString evalOut = QStringLiteral(
+        "error:\n       … while calling the 'head' builtin\n"
+        "         at /nix/store/aaaa-source/lib/attrsets.nix:1:1:\n"
+        "       error: undefined variable 'fooo'\n"
+        "       at /nix/store/bbbb-source/hosts/a/default.nix:12:5:\n"
+        "evaluation warning: The option `foo' defined in `/nix/store/bbbb-source/hosts/a/default.nix' "
+        "has been renamed\n");
+    auto issues = SystemOps::parseCheckOutput(QStringLiteral("eval"), evalOut, root);
+    CHECK_EQ(issues.size(), qsizetype(2));
+    CHECK_EQ(issues.at(0).severity == SystemOps::CheckIssue::Warning, true);
+    CHECK_EQ(issues.at(0).file, host);
+    CHECK_EQ(issues.at(1).message, QStringLiteral("undefined variable 'fooo'"));
+    CHECK_EQ(issues.at(1).file, host);
+    CHECK_EQ(issues.at(1).line, 12);
+
+    CHECK(SystemOps::parseCheckOutput(QStringLiteral("eval"), QStringLiteral("/nix/store/x.drv"),
+        root).isEmpty());
+
+    issues = SystemOps::parseCheckOutput(QStringLiteral("statix"),
+        root + QStringLiteral("/hosts/a/default.nix>3:7:W:20:Assignment instead of inherit\n"), root);
+    CHECK_EQ(issues.size(), qsizetype(1));
+    CHECK_EQ(issues.at(0).line, 3);
+    CHECK_EQ(issues.at(0).column, 7);
+    CHECK_EQ(issues.at(0).message, QStringLiteral("Assignment instead of inherit"));
+
+    issues = SystemOps::parseCheckOutput(QStringLiteral("deadnix"),
+        QStringLiteral("{\"file\":\"%1\",\"results\":[{\"column\":3,\"endColumn\":7,\"line\":1,"
+                       "\"message\":\"Unused lambda pattern: pkgs\"}]}\n").arg(host),
+        root);
+    CHECK_EQ(issues.size(), qsizetype(1));
+    CHECK_EQ(issues.at(0).message, QStringLiteral("Unused lambda pattern: pkgs"));
+
+    issues = SystemOps::parseCheckOutput(QStringLiteral("nixfmt"),
+        QStringLiteral("hosts/a/default.nix: not formatted\n"), root);
+    CHECK_EQ(issues.size(), qsizetype(1));
+    CHECK_EQ(issues.at(0).file, host);
+
+    // Deploying elsewhere activates over SSH, so nothing runs as root here.
+    SystemOps::RemoteTarget remote;
+    remote.targetHost = QStringLiteral("root@server");
+    remote.buildHost = QStringLiteral("builder");
+    auto step = SystemOps::rebuild(SystemOps::RebuildAction::Switch, root, QStringLiteral("a"),
+        true, {}, remote);
+    CHECK(step.privilege == CommandRunner::AsUser);
+    CHECK(step.args.contains(QStringLiteral("--target-host")));
+    CHECK(step.args.contains(QStringLiteral("builder")));
+    CHECK(!step.args.contains(QStringLiteral("--use-remote-sudo")));
+    step = SystemOps::rebuild(SystemOps::RebuildAction::Switch, root, QStringLiteral("a"), true);
+    CHECK(step.privilege == CommandRunner::AsRoot);
+
+    const auto steps = SystemOps::checkConfiguration(root, true,
+        { qMakePair(QStringLiteral("a"), host) }, { QStringLiteral("hosts/a/default.nix") });
+    CHECK_EQ(steps.size(), qsizetype(4));
+    for (const auto &s : steps)
+        CHECK(s.continueOnError);
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -969,6 +1129,8 @@ int main(int argc, char **argv)
     testRemovePathAsRootGuard();
     testRebuildProgress();
     testGit();
+    testSystemMonitorParsers();
+    testChecksAndDeploy();
 
     QTextStream(stdout) << (g_failures == 0 ? "PASS" : "FAIL") << ": " << (g_checks - g_failures)
                         << "/" << g_checks << " checks passed\n";

@@ -89,7 +89,9 @@ written with the right prefix for that list's `with` expression. The right-hand
 pane lists every package already in the configuration, grouped by file, and can
 remove or comment out individual entries.
 
-Results are cached on disk, so repeat searches work offline.
+Results appear as you type, packages the configuration already installs are
+marked with a green dot, and results are cached on disk, so repeat searches work
+offline.
 
 **Options** — add, edit and remove NixOS options. The left half searches the
 NixOS option index — the same data as the *Options* tab on search.nixos.org —
@@ -103,6 +105,13 @@ of the list, since those are the module's API rather than a setting.
 Values are passed through as-is when they already look like Nix
 (`[ "wheel" ]`, `pkgs.foo`, `lib.mkForce 1`), and quoted when they are plainly
 a bare string.
+
+**Reviewing before you save** — *Save* first shows every unsaved file with a
+diff against what is on disk, so you see exactly what will be written; discard a
+single file's changes from there if one is not what you meant. Untick *Show this
+before every save* to save straight away; *File ▸ Review unsaved changes…*
+(`Ctrl+Shift+D`) and the amber "unsaved files" marker in the header still open
+it.
 
 **Editor** — a syntax-highlighted Nix editor over the very same buffers the
 other pages edit. Anything the app does not model can still be changed by hand,
@@ -158,6 +167,32 @@ let Qt do reliably, so *View ▸ Dock command output* reattaches it without a
 drag, and *View ▸ Reset window layout* puts everything back if the layout ever
 gets into a state you cannot click your way out of.
 
+**Deploying to other machines** — the rebuild card takes a *Deploy to* host
+(`--target-host`) and a *Build on* host (`--build-host`), remembered per host in
+the flake. A deploy activates over SSH, so nothing runs as root locally; SSH
+has to log in without a prompt (a key or an agent), and *Use sudo on the target*
+needs passwordless sudo there.
+
+**Check and preview** — *Check configuration* evaluates every host without
+building it and runs statix, deadnix and `nixfmt --check` over the tree. The
+findings land in a list — errors, warnings and formatting — and double-clicking
+one opens the file in the Editor at that line. Evaluation errors point into the
+store copy of a flake; they are mapped back to your files. A linter that is not
+installed runs through `nix run nixpkgs#…`. *Preview changes* builds the chosen
+host without activating it and lists the package versions that would change
+against the running system. *Compare* on the generation list does the same for
+one generation against the running system, or for two against each other.
+Both use [nvd](https://git.sr.ht/~khumba/nvd) when it is installed and
+`nix store diff-closures` otherwise.
+
+**Monitoring** — a live view of the machine the app runs on: CPU, memory and
+swap, network throughput and GPU load (NVIDIA through `nvidia-smi`, AMD and
+Intel through sysfs) as tiles with a three-minute trend; every CPU thread;
+temperatures and battery; drive usage per filesystem; the busiest processes by
+CPU or memory; and every systemd service, failed ones first, with *Start*,
+*Stop*, *Restart* and *Show log* (the last 200 journal lines). Sampling only runs
+while the tab is open.
+
 Every privileged command is shown in full before it runs. Escalation uses
 **sudo** by default: the app asks for your password once per batch, hands it
 straight to `sudo -v` and forgets it, then runs each command with `sudo -n`
@@ -173,6 +208,8 @@ and amber `#F4A93C` used only where something wants your attention — the
 unsaved-changes marker, a module that is present but commented out, and the
 currently active system generation. Roughly the 70 / 20 / 10 blue / neutral /
 accent split the guide asks for.
+
+`Ctrl+1` … `Ctrl+8` jump between the tabs.
 
 Both a light and a dark variant ship; the app follows your desktop on first
 start and *View ▸ Toggle light / dark theme* (`Ctrl+Shift+T`) switches, with the
@@ -351,8 +388,9 @@ The interesting part is `src/core`, which has no UI dependency:
 | `ConfigProject.{h,cpp}` | Discovers hosts from `nixosConfigurations`, resolves each one's entry file, catalogues modules by category, reads flake inputs and the nixpkgs channel, and owns the shared file buffers. Also finds every reference to a file — import lists, module lists and plain bindings alike — and deletes files, rewriting those references first. |
 | `PackageSearch.{h,cpp}` | Queries the search.nixos.org Elasticsearch index — packages and NixOS options — with an on-disk cache. Probes the index schema generation and remembers what answered, so an upstream bump does not break the app. |
 | `CommandRunner.{h,cpp}` | Sequences external commands, merges their output, handles privilege escalation and cancellation. |
-| `SystemOps.{h,cpp}` | Builds the argument lists for rebuilds, flake updates and cleanup. Reads system generations straight out of `/nix/var/nix/profiles`, so it needs no `nix` on PATH and no particular locale; `nix-env` is only a fallback. |
+| `SystemOps.{h,cpp}` | Builds the argument lists for rebuilds (local or deployed over SSH), checks, closure comparisons, flake updates and cleanup, and parses what the checks report. Reads system generations straight out of `/nix/var/nix/profiles`, so it needs no `nix` on PATH and no particular locale; `nix-env` is only a fallback. |
 | `GitRepo.{h,cpp}` | Parses `git status --porcelain=v2` (including paused merges, reverts and rebases), diffs, log, per-commit file lists and branches; builds the steps for staging, committing, syncing, branching, reverting and resolving conflicts. Read-only queries are synchronous, everything that writes goes through CommandRunner. |
+| `SystemMonitor.{h,cpp}` | Reads CPU, memory, network, GPUs, sensors, batteries and processes from `/proc` and `/sys`, and parses `systemctl` and `nvidia-smi` output, for the Monitoring tab. |
 | `RebuildProgress.{h,cpp}` | Estimates rebuild progress from nixos-rebuild's output: the "these N derivations will be built / paths will be fetched" plan, counted against the `building '…'` and `copying path '…'` lines that follow, then activation. |
 
 And on the UI side, `src/ui/Theme.{h,cpp}` holds the whole visual system: the
@@ -381,8 +419,10 @@ live in `~/.config/nixos-manager/nixos-manager.conf`.
   Editor tab — it is never silently rewritten.
 - Package search shows what nixpkgs' index knows, which tracks the channel your
   flake pins but is not evaluated against your exact locked revision.
-- Deploying to other machines over SSH is not implemented; rebuilds target the
-  machine the app runs on.
+- Deploying over SSH needs a login that does not prompt; the app has no
+  terminal to type an SSH or remote sudo password into. *Preview changes*
+  compares with the system running here, not on the deploy target.
+- The Monitoring tab shows the machine the app runs on, not deploy targets.
 - Deleting a file rewrites the imports that point at it, but only where they are
   list entries. A path used inside a larger expression is reported and left for
   you; nothing tries to guess what the expression around it should become.
@@ -393,9 +433,6 @@ live in `~/.config/nixos-manager/nixos-manager.conf`.
 - Git operations run as your user. On a root-owned tree git will refuse with
   "dubious ownership"; the Git tab detects that and offers to mark the
   directory trusted, but committing still needs write access.
-- There is no merge-conflict resolution. `Pull` is `--ff-only` on purpose, so it
-  refuses rather than leaving you in a conflicted state the app cannot help
-  with.
 
 ## Licence
 

@@ -27,7 +27,8 @@ class EditorPage : public QWidget
 public:
     explicit EditorPage(const AppContext &ctx, QWidget *parent = nullptr);
 
-    void openFile(const QString &absPath);
+    /// Opens a file; with `line` (1-based) the cursor goes to that line.
+    void openFile(const QString &absPath, int line = 0);
     QString currentFile() const { return m_currentPath; }
 
 public slots:

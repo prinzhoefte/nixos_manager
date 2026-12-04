@@ -19,6 +19,7 @@
 #include <QTableWidget>
 #include <QTextBrowser>
 #include <QTreeWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <functional>
@@ -66,6 +67,17 @@ void PackagesPage::buildUi()
     m_query->setPlaceholderText(tr("Search nixpkgs — package name, binary or description…"));
     m_query->setClearButtonEnabled(true);
     connect(m_query, &QLineEdit::returnPressed, this, &PackagesPage::runSearch);
+
+    // Search as you type, once the query is long enough to mean something.
+    // Enter and the button still search straight away.
+    auto *debounce = new QTimer(this);
+    debounce->setSingleShot(true);
+    debounce->setInterval(450);
+    connect(m_query, &QLineEdit::textEdited, debounce, qOverload<>(&QTimer::start));
+    connect(debounce, &QTimer::timeout, this, [this] {
+        if (m_query->text().trimmed().size() >= 2)
+            runSearch();
+    });
     queryRow->addWidget(m_query, 1);
 
     m_searchButton = new QPushButton(tr("Search"), searchSide);
@@ -215,6 +227,7 @@ void PackagesPage::onResults(const QString &query, const QVector<PackageResult> 
         m_resultTable->setItem(row, 1, new QTableWidgetItem(r.version));
         m_resultTable->setItem(row, 2, new QTableWidgetItem(r.description));
     }
+    markInstalledResults();
     m_searchStatus->setText(results.isEmpty()
             ? tr("No packages matched “%1”.").arg(query)
             : tr("%n result(s) for “%1”%2", nullptr, int(results.size()))
@@ -352,9 +365,22 @@ void PackagesPage::addSelectedPackage()
     reloadInstalled();
 }
 
+void PackagesPage::markInstalledResults()
+{
+    for (int row = 0; row < m_resultTable->rowCount(); ++row) {
+        QTableWidgetItem *attr = m_resultTable->item(row, 0);
+        if (!attr)
+            continue;
+        const QString where = m_installedIn.value(attr->text());
+        attr->setIcon(where.isEmpty() ? QIcon() : Theme::dot(Theme::colors().success));
+        attr->setToolTip(where.isEmpty() ? QString() : tr("Already in %1").arg(where));
+    }
+}
+
 void PackagesPage::reloadInstalled()
 {
     m_installed->clear();
+    m_installedIn.clear();
     if (!m_ctx.project || !m_ctx.project->isOpen())
         return;
 
@@ -396,6 +422,15 @@ void PackagesPage::reloadInstalled()
                 item->setData(0, kRoleListPath, l->path);
                 item->setData(0, kRoleExpr, e.expr);
                 item->setData(0, kRoleEnabled, e.enabled);
+                if (e.enabled) {
+                    QString attr = e.expr;
+                    if (attr.startsWith(QLatin1String("pkgs.")))
+                        attr = attr.mid(5);
+                    else if (!l->withExpr.isEmpty() && l->withExpr != QLatin1String("pkgs"))
+                        attr = l->withExpr.mid(l->withExpr.indexOf(QLatin1Char('.')) + 1)
+                            + QLatin1Char('.') + attr;
+                    m_installedIn.insert(attr, root.relativeFilePath(absPath));
+                }
                 if (!e.enabled) {
                     QFont f2 = item->font(0);
                     f2.setStrikeOut(true);
@@ -409,6 +444,7 @@ void PackagesPage::reloadInstalled()
     }
 
     applyInstalledFilter(m_installedFilter->text());
+    markInstalledResults();
     m_installed->setHeaderLabels({ tr("Package (%1)").arg(total), tr("Note") });
 }
 
