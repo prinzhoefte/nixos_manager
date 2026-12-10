@@ -44,13 +44,7 @@ int main(int argc, char **argv)
 
     // The JR-IT palette, typography and widget style. Everything built after
     // this point picks it up automatically.
-    const QString themeSetting
-        = QSettings().value(QStringLiteral("appearance/theme"), QStringLiteral("system"))
-              .toString();
-    nixm::Theme::apply(&app,
-        themeSetting == QLatin1String("dark")    ? nixm::Theme::Dark
-            : themeSetting == QLatin1String("light") ? nixm::Theme::Light
-                                                     : nixm::Theme::System);
+    nixm::Theme::apply(&app, nixm::Theme::savedId());
     QApplication::setWindowIcon(nixm::Theme::logo());
 
     QCommandLineParser parser;

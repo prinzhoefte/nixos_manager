@@ -333,7 +333,7 @@ void ModulesPage::onSelectionChanged()
     m_title->setText(
         QStringLiteral("<div style='font-size:13pt;font-weight:800;color:%1;'>%2</div>"
                        "<div style='font-size:8.5pt;color:%3;'>%4</div>")
-            .arg(tc.dark ? tc.lightBlue.name() : tc.primary.name(),
+            .arg(tc.heading.name(),
                 QFileInfo(path).completeBaseName().toHtmlEscaped(), tc.textMuted.name(),
                 rel.toHtmlEscaped()));
 

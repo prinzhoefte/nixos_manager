@@ -204,6 +204,15 @@ errors, this boot or all of them, and *Follow live* to watch new lines arrive.
 setting for the service in the Editor. The list refreshes every five seconds
 while the tab is open.
 
+**Theme** — pick how the app looks from a gallery of built-in themes (System,
+which follows your desktop's light or dark setting, JR-IT Light and Dark, Mint,
+Solarized Light, Nord, Gruvbox Dark, Graphite and Crimson); a click applies one at once.
+Or make your own: every colour the app uses — surfaces, text, accent, borders,
+selection, status and tooltips — has a colour picker and a hex field, and a
+live preview shows the draft before you *Save theme*. Your themes are listed
+under the built-in ones and can be exported to a JSON file and imported again,
+to share them or move them to another machine.
+
 Every privileged command is shown in full before it runs. Escalation uses
 **sudo** by default: the app asks for your password once per batch, hands it
 straight to `sudo -v` and forgets it, then runs each command with `sudo -n`

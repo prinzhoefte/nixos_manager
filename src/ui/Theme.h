@@ -2,7 +2,9 @@
 
 #include <QColor>
 #include <QIcon>
+#include <QJsonObject>
 #include <QString>
+#include <QVector>
 
 class QApplication;
 class QLabel;
@@ -32,6 +34,7 @@ struct ThemeColors {
     QColor surfaceSunken;
     QColor text;
     QColor textMuted;
+    QColor heading;         // titles and emphasised words in rich text
     QColor textOnBrand;
     QColor line;
     QColor lineStrong;
@@ -45,15 +48,52 @@ struct ThemeColors {
     bool dark = false;
 };
 
+/// A named, complete set of colours the user can pick on the Theme tab.
+struct ThemePreset {
+    QString id;      // "light", "nord", … or "custom:<name>"
+    QString name;    // what the user sees
+    ThemeColors colors;
+    bool custom = false;
+};
+
+/// One editable colour of a theme, for the custom theme editor and for
+/// (de)serialising themes.
+struct ThemeRole {
+    const char *key;       // JSON / settings key
+    const char *group;     // heading it is listed under in the editor
+    const char *label;
+    const char *hint;      // where the colour shows up
+    QColor ThemeColors::*member;
+};
+
 class Theme
 {
 public:
-    enum Mode { Light, Dark, System };
+    /// Installs the palette, the widget style and the stylesheet for the theme
+    /// `id` on `app`. "system" follows the desktop's light or dark preference;
+    /// an unknown id falls back to it.
+    static void apply(QApplication *app, const QString &id);
+    /// The id of the theme currently installed.
+    static QString currentId();
 
-    /// Installs the palette, the widget style and the stylesheet on `app`.
-    static void apply(QApplication *app, Mode mode);
-    static Mode mode();
-    static void setMode(QApplication *app, Mode mode);
+    /// The theme the user last chose, and remembering a new choice.
+    static QString savedId();
+    static void saveId(const QString &id);
+
+    static QVector<ThemePreset> builtInThemes();
+    static QVector<ThemePreset> customThemes();
+    /// Looks a theme up by id among built-in and custom themes.
+    static bool find(const QString &id, ThemePreset *out);
+    static QString customId(const QString &name);
+    /// Adds or replaces the custom theme called `name`; returns its id.
+    static QString saveCustomTheme(const QString &name, const ThemeColors &colors);
+    static void removeCustomTheme(const QString &name);
+    static bool isBuiltInName(const QString &name);
+
+    static const QVector<ThemeRole> &roles();
+    static QJsonObject toJson(const QString &name, const ThemeColors &colors);
+    /// Missing colours are taken from the stock light or dark theme.
+    static ThemeColors fromJson(const QJsonObject &object, QString *name = nullptr);
 
     static const ThemeColors &colors();
     static bool isDark();

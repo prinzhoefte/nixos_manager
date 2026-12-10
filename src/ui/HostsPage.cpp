@@ -440,7 +440,7 @@ void HostsPage::reloadModuleTree()
         QStringLiteral("<div style='font-size:12pt;font-weight:800;color:%1;'>%2</div>"
                        "<div style='color:%3;font-size:9pt;margin-top:2px;'>%4</div>"
                        "<div style='color:%5;font-size:8.5pt;margin-top:4px;'>%6</div>")
-            .arg(c.dark ? c.lightBlue.name() : c.primary.name(), host->name.toHtmlEscaped(),
+            .arg(c.heading.name(), host->name.toHtmlEscaped(),
                 c.accent.name(), tr("%n active module(s)", nullptr, active),
                 c.textMuted.name(), host->relEntry.toHtmlEscaped()));
 }

@@ -12,6 +12,7 @@
 #include "OptionsPage.h"
 #include "PackagesPage.h"
 #include "SystemPage.h"
+#include "ThemePage.h"
 #include "Theme.h"
 #include "core/CommandRunner.h"
 #include "core/ConfigProject.h"
@@ -121,6 +122,7 @@ void MainWindow::buildUi()
     m_system = new SystemPage(m_ctx, this);
     m_monitoring = new MonitoringPage(m_ctx, this);
     m_services = new ServicesPage(m_ctx, this);
+    m_theme = new ThemePage(this);
 
     m_tabs->addTab(m_hosts, Theme::icon(QStringLiteral("host")), tr("&Hosts"));
     m_tabs->addTab(m_modules, Theme::icon(QStringLiteral("module")), tr("&Modules"));
@@ -131,11 +133,12 @@ void MainWindow::buildUi()
     m_tabs->addTab(m_system, Theme::icon(QStringLiteral("system")), tr("&System"));
     m_tabs->addTab(m_monitoring, Theme::icon(QStringLiteral("monitor")), tr("Moni&toring"));
     m_tabs->addTab(m_services, Theme::icon(QStringLiteral("services")), tr("Servi&ces"));
+    m_tabs->addTab(m_theme, Theme::icon(QStringLiteral("theme")), tr("Theme"));
     m_tabs->setIconSize(QSize(16, 16));
 
-    // Ctrl+1 … Ctrl+7 jump straight to a page; the tooltip says so.
-    for (int i = 0; i < m_tabs->count(); ++i) {
-        const QKeySequence keys(QStringLiteral("Ctrl+%1").arg(i + 1));
+    // Ctrl+1 … Ctrl+9, then Ctrl+0, jump straight to a page; the tooltip says so.
+    for (int i = 0; i < m_tabs->count() && i < 10; ++i) {
+        const QKeySequence keys(QStringLiteral("Ctrl+%1").arg((i + 1) % 10));
         auto *jump = new QAction(this);
         jump->setShortcut(keys);
         connect(jump, &QAction::triggered, this, [this, i] { m_tabs->setCurrentIndex(i); });
@@ -238,6 +241,8 @@ void MainWindow::buildUi()
     connect(m_system, &SystemPage::statusMessage, this, showStatus);
     connect(m_monitoring, &MonitoringPage::statusMessage, this, showStatus);
     connect(m_services, &ServicesPage::statusMessage, this, showStatus);
+    connect(m_theme, &ThemePage::statusMessage, this, showStatus);
+    connect(m_theme, &ThemePage::themeChanged, this, &MainWindow::restyle);
     connect(m_monitoring, &MonitoringPage::servicesRequested, this,
         [this] { m_tabs->setCurrentWidget(m_services); });
 
@@ -365,10 +370,9 @@ void MainWindow::resetLayout()
 
 void MainWindow::toggleTheme()
 {
-    const Theme::Mode next = Theme::isDark() ? Theme::Light : Theme::Dark;
-    Theme::setMode(qApp, next);
-    QSettings().setValue(QStringLiteral("appearance/theme"),
-        next == Theme::Dark ? QStringLiteral("dark") : QStringLiteral("light"));
+    const QString next = Theme::isDark() ? QStringLiteral("light") : QStringLiteral("dark");
+    Theme::apply(qApp, next);
+    Theme::saveId(next);
     restyle();
 }
 
@@ -378,7 +382,7 @@ void MainWindow::restyle()
     // rebuilt when the palette changes.
     m_header->applyTheme();
     const char *tabIcons[] = { "host", "module", "package", "options", "editor", "branch",
-        "system", "monitor", "services" };
+        "system", "monitor", "services", "theme" };
     for (int i = 0; i < m_tabs->count(); ++i)
         m_tabs->setTabIcon(i, Theme::icon(QLatin1String(tabIcons[i])));
     QApplication::setWindowIcon(Theme::logo());
@@ -392,6 +396,7 @@ void MainWindow::restyle()
     m_system->applyTheme();
     m_monitoring->applyTheme();
     m_services->applyTheme();
+    m_theme->applyTheme();
     m_log->applyTheme();
 
     refreshAll();

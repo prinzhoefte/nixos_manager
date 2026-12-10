@@ -669,7 +669,7 @@ void GitPage::refresh()
         ? tr("detached HEAD")
         : (m_status.branch.isEmpty() ? tr("no branch") : m_status.branch);
     QString text = QStringLiteral("<span style='font-size:12pt;font-weight:800;color:%1;'>%2</span>")
-                       .arg(c.dark ? c.lightBlue.name() : c.primary.name(), branch.toHtmlEscaped());
+                       .arg(c.heading.name(), branch.toHtmlEscaped());
     if (!m_status.upstream.isEmpty()) {
         text += QStringLiteral("<span style='color:%1;'> → %2</span>")
                     .arg(c.textMuted.name(), m_status.upstream.toHtmlEscaped());

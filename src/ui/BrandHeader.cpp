@@ -108,7 +108,7 @@ void BrandHeader::applyTheme()
     m_wordmark->setText(
         QStringLiteral("<span style='font-size:14pt;font-weight:800;letter-spacing:-0.4px;"
                        "color:%1;'>NixOS<span style='color:%2;'>&nbsp;</span>Manager</span>")
-            .arg(c.dark ? c.lightBlue.name() : c.primary.name(), c.accent.name()));
+            .arg(c.heading.name(), c.accent.name()));
 
     m_meta->setText(QStringLiteral("<span style='font-size:8pt;font-weight:700;"
                                    "letter-spacing:2.4px;color:%1;'>JR-IT SERVICES</span>")

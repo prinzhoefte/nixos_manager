@@ -6,13 +6,17 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
 #include <QProxyStyle>
+#include <QSettings>
 #include <QStyleFactory>
 #include <QStandardPaths>
+#include <QStyleHints>
 #include <QStyleOption>
 #include <QSvgRenderer>
 #include <QWidget>
@@ -21,7 +25,12 @@ namespace nixm {
 namespace {
 
 ThemeColors g_colors;
-Theme::Mode g_mode = Theme::System;
+QString g_id = QStringLiteral("system");
+
+const QString kSystemId = QStringLiteral("system");
+const QString kCustomPrefix = QStringLiteral("custom:");
+const QString kThemeKey = QStringLiteral("appearance/theme");
+const QString kCustomKey = QStringLiteral("appearance/customThemes");
 
 ThemeColors lightColors()
 {
@@ -33,6 +42,7 @@ ThemeColors lightColors()
     c.surfaceSunken = QColor(0xEC, 0xF2, 0xF9);
     c.text = c.ink;
     c.textMuted = QColor(0x6B, 0x7A, 0x88);
+    c.heading = c.primary;
     c.textOnBrand = QColor(0xFF, 0xFF, 0xFF);
     c.line = QColor(0xE4, 0xE7, 0xEC);
     c.lineStrong = QColor(0xCF, 0xDA, 0xE6);
@@ -55,6 +65,7 @@ ThemeColors darkColors()
     c.surfaceSunken = QColor(0x02, 0x18, 0x2E);
     c.text = QColor(0xE6, 0xF1, 0xFB);
     c.textMuted = QColor(0x8F, 0xA9, 0xC4);
+    c.heading = c.lightBlue;
     c.textOnBrand = QColor(0xFF, 0xFF, 0xFF);
     c.line = QColor(0x11, 0x3E, 0x68);
     c.lineStrong = QColor(0x1B, 0x53, 0x86);
@@ -65,6 +76,107 @@ ThemeColors darkColors()
     c.success = QColor(0x4A, 0xD1, 0x8C);
     c.danger = QColor(0xF0, 0x6B, 0x70);
     return c;
+}
+
+/// Fills every role from a compact list of hex strings, in the order of
+/// Theme::roles(), so the presets below read as one table each.
+ThemeColors fromHex(bool dark, std::initializer_list<const char *> hex)
+{
+    ThemeColors c;
+    c.dark = dark;
+    const QVector<ThemeRole> &roles = Theme::roles();
+    Q_ASSERT(int(hex.size()) == roles.size());
+    int i = 0;
+    for (const char *value : hex)
+        c.*(roles[i++].member) = QColor::fromString(QLatin1String(value));
+    return c;
+}
+
+// Column order matches Theme::roles():
+//   window, surface, surfaceAlt, surfaceSunken,
+//   text, textMuted, heading, textOnBrand,
+//   brand, brandHover, primary, accent, secondary, amber,
+//   line, lineStrong, selectionBg, selectionText,
+//   success, danger, ink (tooltip bg), lightBlue (tooltip text)
+
+ThemeColors nordColors()
+{
+    return fromHex(true, { "#2e3440", "#3b4252", "#434c5e", "#272c36",
+        "#eceff4", "#8f9bb3", "#88c0d0", "#2e3440",
+        "#88c0d0", "#8fbcbb", "#81a1c1", "#88c0d0", "#81a1c1", "#ebcb8b",
+        "#434c5e", "#4c566a", "#4c566a", "#eceff4",
+        "#a3be8c", "#bf616a", "#242933", "#eceff4" });
+}
+
+ThemeColors solarizedLightColors()
+{
+    return fromHex(false, { "#eee8d5", "#fdf6e3", "#f5efdc", "#e6dfc8",
+        "#586e75", "#93a1a1", "#073642", "#fdf6e3",
+        "#268bd2", "#2aa198", "#1e6fa8", "#2aa198", "#6c71c4", "#b58900",
+        "#e3dcc6", "#d3cbb3", "#dce8ee", "#073642",
+        "#859900", "#dc322f", "#073642", "#eee8d5" });
+}
+
+ThemeColors gruvboxDarkColors()
+{
+    return fromHex(true, { "#282828", "#32302f", "#3c3836", "#1d2021",
+        "#ebdbb2", "#a89984", "#8ec07c", "#282828",
+        "#8ec07c", "#a9d49a", "#689d6a", "#83a598", "#d3869b", "#fabd2f",
+        "#3c3836", "#504945", "#504945", "#fbf1c7",
+        "#b8bb26", "#fb4934", "#1d2021", "#ebdbb2" });
+}
+
+ThemeColors graphiteColors()
+{
+    return fromHex(true, { "#18181b", "#1f1f23", "#27272a", "#121214",
+        "#e4e4e7", "#a1a1aa", "#fafafa", "#ffffff",
+        "#8b5cf6", "#a78bfa", "#7c3aed", "#a78bfa", "#c4b5fd", "#f59e0b",
+        "#2e2e33", "#3f3f46", "#3b2f63", "#ffffff",
+        "#34d399", "#f87171", "#09090b", "#e4e4e7" });
+}
+
+/// Red for the accent, kept a cooler crimson so that the warmer coral used
+/// for errors and failed services still stands out against it.
+ThemeColors crimsonColors()
+{
+    return fromHex(true, { "#1c1517", "#251b1e", "#2e2226", "#150f11",
+        "#f3e6e8", "#a8939a", "#f4a3ad", "#ffffff",
+        "#c62f45", "#db4a5f", "#9e2236", "#e0566b", "#e88a97", "#f2b33d",
+        "#34262b", "#4a343b", "#5a2430", "#ffffff",
+        "#5fcf8f", "#ff7a59", "#0f0a0b", "#f3e6e8" });
+}
+
+ThemeColors mintColors()
+{
+    return fromHex(false, { "#f3f7f4", "#ffffff", "#f6faf7", "#e7f0ea",
+        "#16302a", "#5f7a70", "#0f5132", "#ffffff",
+        "#17804f", "#1f9d63", "#0f5132", "#2fb37a", "#227a6a", "#e8a33d",
+        "#dde7e1", "#c6d6cc", "#dff3e8", "#0f5132",
+        "#17804f", "#c0353a", "#16302a", "#e7f5ec" });
+}
+
+/// The desktop's light or dark preference. The palette fallback is read the
+/// first time this runs, which is before apply() installs our own palette.
+bool systemPrefersDark()
+{
+    static const bool paletteDark
+        = QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    const Qt::ColorScheme scheme = QGuiApplication::styleHints()->colorScheme();
+    if (scheme != Qt::ColorScheme::Unknown)
+        return scheme == Qt::ColorScheme::Dark;
+#endif
+    return paletteDark;
+}
+
+QJsonArray storedCustomThemes()
+{
+    return QJsonDocument::fromJson(QSettings().value(kCustomKey).toByteArray()).array();
+}
+
+void storeCustomThemes(const QJsonArray &themes)
+{
+    QSettings().setValue(kCustomKey, QJsonDocument(themes).toJson(QJsonDocument::Compact));
 }
 
 QString rgba(const QColor &c, qreal alpha = 1.0)
@@ -424,9 +536,180 @@ bool Theme::isDark()
     return g_colors.dark;
 }
 
-Theme::Mode Theme::mode()
+QString Theme::currentId()
 {
-    return g_mode;
+    return g_id;
+}
+
+QString Theme::savedId()
+{
+    return QSettings().value(kThemeKey, kSystemId).toString();
+}
+
+void Theme::saveId(const QString &id)
+{
+    QSettings().setValue(kThemeKey, id);
+}
+
+const QVector<ThemeRole> &Theme::roles()
+{
+    // The order is also the column order of the preset tables above.
+    static const QVector<ThemeRole> roles {
+        { "window", "Surfaces", "Window", "Page background behind the cards",
+            &ThemeColors::window },
+        { "surface", "Surfaces", "Cards and inputs", "Cards, lists, text fields, buttons",
+            &ThemeColors::surface },
+        { "surfaceAlt", "Surfaces", "Alternate rows", "Every other row, and hover",
+            &ThemeColors::surfaceAlt },
+        { "surfaceSunken", "Surfaces", "Sunken", "Column headers, pressed buttons",
+            &ThemeColors::surfaceSunken },
+        { "text", "Text", "Body text", "Almost all text", &ThemeColors::text },
+        { "textMuted", "Text", "Muted text", "Secondary details, inactive tabs",
+            &ThemeColors::textMuted },
+        { "heading", "Text", "Headings", "Titles in the detail panes", &ThemeColors::heading },
+        { "textOnBrand", "Text", "Text on accent", "Labels on primary buttons",
+            &ThemeColors::textOnBrand },
+        { "brand", "Accent", "Accent", "Primary buttons, active tab, focus, checkboxes",
+            &ThemeColors::brand },
+        { "brandHover", "Accent", "Accent hover", "Primary buttons under the mouse",
+            &ThemeColors::brandHover },
+        { "primary", "Accent", "Accent pressed", "Primary buttons while pressed",
+            &ThemeColors::primary },
+        { "accent", "Accent", "Highlight", "Progress bars, section labels, log commands",
+            &ThemeColors::accent },
+        { "secondary", "Accent", "Secondary", "Visited links, inline code",
+            &ThemeColors::secondary },
+        { "amber", "Accent", "Attention", "Unsaved changes, current generation",
+            &ThemeColors::amber },
+        { "line", "Lines", "Borders", "Card and list outlines", &ThemeColors::line },
+        { "lineStrong", "Lines", "Strong borders", "Inputs and buttons",
+            &ThemeColors::lineStrong },
+        { "selectionBg", "Selection", "Selection", "Selected rows and text",
+            &ThemeColors::selectionBg },
+        { "selectionText", "Selection", "Selected text", "Text on a selection",
+            &ThemeColors::selectionText },
+        { "success", "Status", "Success", "Running services, finished commands",
+            &ThemeColors::success },
+        { "danger", "Status", "Danger", "Failures and destructive actions",
+            &ThemeColors::danger },
+        { "ink", "Tooltips", "Tooltip background", "Hover tips", &ThemeColors::ink },
+        { "lightBlue", "Tooltips", "Tooltip text", "Hover tips", &ThemeColors::lightBlue },
+    };
+    return roles;
+}
+
+QVector<ThemePreset> Theme::builtInThemes()
+{
+    return {
+        { kSystemId, QObject::tr("System"), systemPrefersDark() ? darkColors() : lightColors() },
+        { QStringLiteral("light"), QObject::tr("JR-IT Light"), lightColors() },
+        { QStringLiteral("dark"), QObject::tr("JR-IT Dark"), darkColors() },
+        { QStringLiteral("mint"), QObject::tr("Mint"), mintColors() },
+        { QStringLiteral("solarized-light"), QObject::tr("Solarized Light"),
+            solarizedLightColors() },
+        { QStringLiteral("nord"), QObject::tr("Nord"), nordColors() },
+        { QStringLiteral("gruvbox-dark"), QObject::tr("Gruvbox Dark"), gruvboxDarkColors() },
+        { QStringLiteral("graphite"), QObject::tr("Graphite"), graphiteColors() },
+        { QStringLiteral("crimson"), QObject::tr("Crimson"), crimsonColors() },
+    };
+}
+
+QVector<ThemePreset> Theme::customThemes()
+{
+    QVector<ThemePreset> out;
+    for (const QJsonValue &value : storedCustomThemes()) {
+        ThemePreset preset;
+        preset.colors = fromJson(value.toObject(), &preset.name);
+        if (preset.name.isEmpty())
+            continue;
+        preset.id = customId(preset.name);
+        preset.custom = true;
+        out.append(preset);
+    }
+    return out;
+}
+
+bool Theme::find(const QString &id, ThemePreset *out)
+{
+    const QVector<ThemePreset> all = builtInThemes() + customThemes();
+    for (const ThemePreset &preset : all) {
+        if (preset.id == id) {
+            if (out)
+                *out = preset;
+            return true;
+        }
+    }
+    return false;
+}
+
+QString Theme::customId(const QString &name)
+{
+    return kCustomPrefix + name;
+}
+
+bool Theme::isBuiltInName(const QString &name)
+{
+    for (const ThemePreset &preset : builtInThemes()) {
+        if (preset.name.compare(name.trimmed(), Qt::CaseInsensitive) == 0
+            || preset.id.compare(name.trimmed(), Qt::CaseInsensitive) == 0)
+            return true;
+    }
+    return false;
+}
+
+QString Theme::saveCustomTheme(const QString &name, const ThemeColors &colors)
+{
+    const QString trimmed = name.trimmed();
+    QJsonArray themes = storedCustomThemes();
+    const QJsonObject entry = toJson(trimmed, colors);
+    bool replaced = false;
+    for (int i = 0; i < themes.size(); ++i) {
+        if (themes[i].toObject().value(QLatin1String("name")).toString() == trimmed) {
+            themes[i] = entry;
+            replaced = true;
+        }
+    }
+    if (!replaced)
+        themes.append(entry);
+    storeCustomThemes(themes);
+    return customId(trimmed);
+}
+
+void Theme::removeCustomTheme(const QString &name)
+{
+    QJsonArray themes = storedCustomThemes();
+    for (int i = themes.size() - 1; i >= 0; --i) {
+        if (themes[i].toObject().value(QLatin1String("name")).toString() == name)
+            themes.removeAt(i);
+    }
+    storeCustomThemes(themes);
+}
+
+QJsonObject Theme::toJson(const QString &name, const ThemeColors &colors)
+{
+    QJsonObject palette;
+    for (const ThemeRole &role : roles())
+        palette.insert(QLatin1String(role.key), (colors.*role.member).name());
+    return {
+        { QStringLiteral("name"), name },
+        { QStringLiteral("dark"), colors.dark },
+        { QStringLiteral("colors"), palette },
+    };
+}
+
+ThemeColors Theme::fromJson(const QJsonObject &object, QString *name)
+{
+    const bool dark = object.value(QLatin1String("dark")).toBool();
+    ThemeColors c = dark ? darkColors() : lightColors();
+    const QJsonObject palette = object.value(QLatin1String("colors")).toObject();
+    for (const ThemeRole &role : roles()) {
+        const QColor colour = QColor::fromString(palette.value(QLatin1String(role.key)).toString());
+        if (colour.isValid())
+            c.*role.member = colour;
+    }
+    if (name)
+        *name = object.value(QLatin1String("name")).toString().trimmed();
+    return c;
 }
 
 bool Theme::brandFontAvailable()
@@ -463,20 +746,15 @@ QString Theme::monoFontFamily()
     return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
 }
 
-void Theme::apply(QApplication *app, Mode requested)
+void Theme::apply(QApplication *app, const QString &id)
 {
-    g_mode = requested;
+    systemPrefersDark();   // capture the platform palette before replacing it
 
-    bool dark = false;
-    if (requested == Dark) {
-        dark = true;
-    } else if (requested == System) {
-        // Qt 6.4 has no colour-scheme API; infer from the platform palette.
-        const QColor base = app->palette().color(QPalette::Window);
-        dark = base.lightness() < 128;
-    }
-
-    g_colors = dark ? darkColors() : lightColors();
+    ThemePreset preset;
+    if (!find(id, &preset))
+        find(kSystemId, &preset);
+    g_id = preset.id;
+    g_colors = preset.colors;
     const ThemeColors &c = g_colors;
 
     static bool styleInstalled = false;
@@ -514,11 +792,6 @@ void Theme::apply(QApplication *app, Mode requested)
     app->setPalette(p);
 
     app->setStyleSheet(styleSheet(c));
-}
-
-void Theme::setMode(QApplication *app, Mode requested)
-{
-    apply(app, requested);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -828,7 +1101,7 @@ small  { color: %6; }
 i      { color: %6; }
 ul     { margin-left: 6px; }
 )CSS")
-        .arg(c.text.name(), c.dark ? c.lightBlue.name() : c.primary.name(), monoFontFamily(),
+        .arg(c.text.name(), c.heading.name(), monoFontFamily(),
             c.dark ? c.accent.name() : c.secondary.name(), c.brand.name(), c.textMuted.name());
 }
 

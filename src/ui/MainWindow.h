@@ -22,6 +22,7 @@ class ServicesPage;
 class OptionsPage;
 class PackagesPage;
 class SystemPage;
+class ThemePage;
 
 class MainWindow : public QMainWindow
 {
@@ -77,6 +78,7 @@ private:
     SystemPage *m_system = nullptr;
     MonitoringPage *m_monitoring = nullptr;
     ServicesPage *m_services = nullptr;
+    ThemePage *m_theme = nullptr;
 
     QDockWidget *m_logDock = nullptr;
     LogPane *m_log = nullptr;
